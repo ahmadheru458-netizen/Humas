@@ -29,7 +29,9 @@ export default defineConfig(() => {
       },
     ],
     define: {
-      'import.meta.env.VITE_OFFICIAL_APP_URL': JSON.stringify(process.env.APP_URL || ''),
+      'import.meta.env.VITE_OFFICIAL_APP_URL': JSON.stringify(
+        process.env.VITE_OFFICIAL_APP_URL || process.env.APP_URL || ''
+      ),
     },
     resolve: {
       alias: {

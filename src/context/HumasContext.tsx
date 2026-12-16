@@ -216,6 +216,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [listenerError, setListenerError] = useState<Error | null>(null);
   const [, setUserRevision] = useState(0);
   const bootstrapInFlightRef = useRef<Record<string, Promise<boolean>>>({});
+  const resolveRoleInFlightRef = useRef<Record<string, Promise<boolean>>>({});
 
   const reportListenerError = useCallback(
     (error: unknown, operationType: OperationType, path: string | null) => {
@@ -262,7 +263,13 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setStaffRole(null);
       setIsAccountDisabled(false);
       setMyRoleRequest(null);
+      setRoleReady(true);
       return false;
+    }
+
+    const existingPromise = resolveRoleInFlightRef.current[firebaseUser.uid];
+    if (existingPromise) {
+      return existingPromise;
     }
 
     const normalizedEmail = (
@@ -280,6 +287,8 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setRoleReady(true);
       return false;
     }
+
+    const task = (async (): Promise<boolean> => {
 
     try {
       const roleRef = doc(db, 'admins', firebaseUser.uid);
@@ -448,9 +457,15 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         normalizedEmail === PRIMARY_ADMIN_EMAIL && firebaseUser.emailVerified;
       setStaffRole(fallbackAdmin ? 'admin' : null);
       setIsAccountDisabled(false);
-      setRoleReady(true);
       return fallbackAdmin;
+    } finally {
+      setRoleReady(true);
+      delete resolveRoleInFlightRef.current[firebaseUser.uid];
     }
+    })();
+
+    resolveRoleInFlightRef.current[firebaseUser.uid] = task;
+    return task;
   }, []);
 
   useEffect(() => {
@@ -526,7 +541,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     );
     return unsubRole;
-  }, [authReady, user]);
+  }, [authReady, roleReady, user]);
 
   const currentUserEmail = (
     user?.email ||
@@ -755,7 +770,9 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const logout = async () => {
+    resolveRoleInFlightRef.current = {};
     await signOut(auth);
+    setUser(null);
     setStaffRole(null);
     setIsAccountDisabled(false);
     setMyRoleRequest(null);

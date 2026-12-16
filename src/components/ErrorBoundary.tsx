@@ -23,7 +23,10 @@ export class ErrorBoundary extends Component<Props, State> {
     try {
       const parsed = JSON.parse(error.message);
       if (parsed && typeof parsed.error === 'string') {
-        readable = `Akses basis data (${parsed.operationType || 'operasi'}) ditolak atau bermasalah: ${parsed.error}`;
+        const isPerm = /permission|insufficient/i.test(parsed.error);
+        readable = isPerm
+          ? `Akses ke koleksi "${parsed.path || 'Firestore'}" ditolak (${parsed.error}). Pastikan akun Admin sudah terverifikasi email dan aturan firestore.rules sudah dipublikasikan pada proyek Firebase aktif.`
+          : `Akses basis data (${parsed.operationType || 'operasi'}) bermasalah: ${parsed.error}`;
       }
     } catch {
       // Keep original error message

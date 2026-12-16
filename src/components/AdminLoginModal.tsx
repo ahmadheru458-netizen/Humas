@@ -459,9 +459,13 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       setErrorKind('different-credential');
       return 'Email akun ini sudah terhubung dengan metode masuk lain (misalnya Google atau Email & Sandi). Gunakan metode sebelumnya di bawah.';
     }
-    if (msg.includes('auth/popup-blocked') || msg.includes('auth/cancelled-popup-request')) {
+    if (
+      msg.includes('auth/popup-blocked') ||
+      msg.includes('auth/cancelled-popup-request') ||
+      msg.includes('auth/internal-error')
+    ) {
       setErrorKind('popup-blocked');
-      return 'Jendela pop-up login diblokir oleh browser. Klik "Buka Halaman di Tab Baru" atau izinkan pop-up.';
+      return 'Jendela pop-up login diblokir atau tertahan oleh browser/iframe. Klik "Buka Halaman di Tab Baru" di bawah lalu coba masuk lagi.';
     }
     if (msg.includes('auth/network-request-failed')) {
       return 'Koneksi jaringan ke server Firebase Auth gagal. Periksa internet Anda atau nonaktifkan pemblokir skrip/VPN lalu coba lagi.';
@@ -495,6 +499,11 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       return 'Terlalu banyak percobaan login. Tunggu sebentar lalu coba lagi.';
     }
     if (msg.includes('auth/popup-closed-by-user')) {
+      const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+      if (inIframe) {
+        setErrorKind('popup-blocked');
+        return 'Jendela masuk tertutup sebelum selesai. Jika pop-up terhalang pratinjau iframe, klik "Buka Halaman di Tab Baru" di bawah.';
+      }
       return 'Jendela masuk ditutup sebelum selesai.';
     }
     return `Terjadi kendala saat masuk: ${msg}`;
@@ -807,7 +816,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   <div>
                     <p className="font-semibold">Verifikasi Alamat Email Anda</p>
                     <p className="leading-relaxed mt-1">
-                      Kami mengirim tautan konfirmasi ke <strong>{resolvedUserEmail}</strong>. Klik tautan di email Anda — halaman ini akan otomatis terbuka saat Anda kembali.
+                      Klik tautan konfirmasi yang dikirim ke <strong>{resolvedUserEmail}</strong> (cek kotak masuk atau folder Spam), lalu klik <strong>Saya Sudah Verifikasi</strong> — atau verifikasi instan dengan tombol Google jika memakai email Google/belajar.id.
                     </p>
                   </div>
                 </div>
@@ -829,6 +838,15 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   >
                     <Mail className="w-3.5 h-3.5" />
                     <span>Kirim Ulang Tautan</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => handleGoogleLogin(resolvedUserEmail)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[#0F172A] dark:text-white font-semibold hover:bg-amber-100/40 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                  >
+                    <GoogleIcon className="w-3.5 h-3.5" />
+                    <span>Verifikasi via Google</span>
                   </button>
                 </div>
               </div>
@@ -1012,10 +1030,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   <button
                     type="button"
                     disabled={loggingOut || loading}
-                    onClick={async () => {
-                      await handleLogout();
-                      await handleGoogleLogin();
-                    }}
+                    onClick={() => handleGoogleLogin()}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
                   >
                     <GoogleIcon className="w-3.5 h-3.5" />
@@ -1284,6 +1299,16 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                     >
                       {loading ? 'Memeriksa Akun...' : 'Masuk'}
                     </button>
+
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => handleGoogleLogin(selectedQuickProfile.email)}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                    >
+                      <GoogleIcon className="w-4 h-4 shrink-0" />
+                      <span>Atau Lanjutkan dengan Google</span>
+                    </button>
                   </form>
                 )}
 
@@ -1299,6 +1324,31 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                         <ArrowLeft className="w-3.5 h-3.5" />
                         <span>Pilih dari akun tersimpan</span>
                       </button>
+                    )}
+
+                    {isGoogleHostedStarterProject && (
+                      <div className="p-3.5 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-[#0F172A] dark:text-white">
+                            Masuk Cepat Admin &amp; Staf Sekolah
+                          </p>
+                          <span className="text-[11px] font-semibold text-[#0284C7] dark:text-sky-400">
+                            Aktif di AI Studio
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleGoogleLogin()}
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 text-white text-xs font-semibold transition-opacity cursor-pointer disabled:opacity-60"
+                        >
+                          <GoogleIcon className="w-4 h-4 shrink-0" />
+                          <span>Lanjutkan dengan Google</span>
+                        </button>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                          Pilih akun Google Admin (<span className="font-mono">{PRIMARY_ADMIN_EMAIL}</span>) atau email staf yang sudah diundang Admin.
+                        </p>
+                      </div>
                     )}
 
                     <form onSubmit={handleEmailSubmit} className="space-y-3.5">
@@ -1380,7 +1430,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                         disabled={loading || lockSeconds > 0}
                         className="w-full py-2.5 px-4 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold transition-opacity cursor-pointer"
                       >
-                        {loading ? 'Sedang Masuk...' : 'Masuk'}
+                        {loading ? 'Sedang Masuk...' : 'Masuk dengan Email & Sandi'}
                       </button>
                     </form>
 
@@ -1637,6 +1687,17 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                             : `Buka Firebase Console Anda untuk mengaktifkan provider login ini dan menambahkan "${currentHostname}" ke Authorized domains.`}
                         </p>
                         <div className="flex flex-wrap gap-2">
+                          {(errorKind === 'email-disabled' || errorKind === 'facebook-disabled') && (
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => handleGoogleLogin(email || selectedQuickProfile?.email)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F172A] dark:bg-[#0284C7] text-white font-semibold cursor-pointer disabled:opacity-60"
+                            >
+                              <GoogleIcon className="w-3.5 h-3.5" />
+                              <span>Masuk dengan Google Sekarang</span>
+                            </button>
+                          )}
                           {currentHostname && (
                             <button
                               type="button"

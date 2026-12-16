@@ -51,6 +51,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     loginWithEmail,
     registerWithEmail,
     loginWithGoogle,
+    loginWithFacebook,
     resendVerification,
     refreshUserStatus,
     requestPasswordReset,
@@ -73,8 +74,9 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [errorKind, setErrorKind] = useState<'none' | 'unauthorized-domain' | 'popup-blocked' | 'email-disabled'>('none');
+  const [errorKind, setErrorKind] = useState<'none' | 'unauthorized-domain' | 'popup-blocked' | 'email-disabled' | 'facebook-disabled'>('none');
   const [copiedDomain, setCopiedDomain] = useState(false);
+  const [copiedVercelEnv, setCopiedVercelEnv] = useState(false);
   const [infoMsg, setInfoMsg] = useState('');
 
   // Access request form for signed-in verified users without assigned role
@@ -188,23 +190,47 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setTimeout(() => setCopiedDomain(false), 2000);
   };
 
-  const mapAuthError = (err: unknown): string => {
+  const copyVercelEnvTemplate = async () => {
+    const snippet = [
+      'VITE_FIREBASE_API_KEY="YOUR_FIREBASE_API_KEY"',
+      'VITE_FIREBASE_AUTH_DOMAIN="YOUR_PROJECT.firebaseapp.com"',
+      'VITE_FIREBASE_PROJECT_ID="YOUR_PROJECT_ID"',
+      'VITE_FIREBASE_STORAGE_BUCKET="YOUR_PROJECT.firebasestorage.app"',
+      'VITE_FIREBASE_MESSAGING_SENDER_ID="YOUR_SENDER_ID"',
+      'VITE_FIREBASE_APP_ID="YOUR_APP_ID"',
+      'VITE_FIREBASE_DATABASE_ID="(default)"',
+    ].join('\n');
+    await navigator.clipboard.writeText(snippet);
+    setCopiedVercelEnv(true);
+    setTimeout(() => setCopiedVercelEnv(false), 2000);
+  };
+
+  const mapAuthError = (err: unknown, providerHint?: 'google' | 'facebook' | 'email'): string => {
     const msg = err instanceof Error ? err.message : String(err);
     setErrorKind('none');
 
     if (msg.includes('auth/unauthorized-domain')) {
       setErrorKind('unauthorized-domain');
-      return `Domain "${currentHostname || 'saat ini'}" belum terdaftar di daftar Authorized Domains Firebase untuk login Google.`;
+      return `Domain "${currentHostname || 'saat ini'}" belum terdaftar di Authorized Domains Firebase untuk login ${providerHint === 'facebook' ? 'Facebook' : 'Google'}.`;
     }
     if (msg.includes('auth/operation-not-allowed')) {
+      if (providerHint === 'facebook') {
+        setErrorKind('facebook-disabled');
+        return isGoogleHostedStarterProject
+          ? 'Login Facebook belum aktif karena aplikasi masih memakai proyek Firebase bawaan AI Studio. Hubungkan proyek Firebase Anda sendiri lalu aktifkan provider Facebook di Firebase Console.'
+          : 'Login Facebook belum diaktifkan di Firebase Console Anda (Authentication → Sign-in method → Facebook).';
+      }
       setErrorKind('email-disabled');
       return isGoogleHostedStarterProject
-        ? 'Login dengan Email & Kata Sandi belum diaktifkan pada proyek Firebase bawaan. Silakan klik tombol "Masuk Cepat dengan Google Sekolah" di atas menggunakan akun Google Anda.'
-        : 'Login dengan Email & Kata Sandi belum diaktifkan di Firebase Console sekolah. Aktifkan provider Email/Password atau gunakan Masuk Cepat dengan Google Sekolah.';
+        ? 'Login/daftar dengan Email & Kata Sandi belum aktif pada proyek Firebase bawaan AI Studio. Hubungkan proyek Firebase Anda sendiri (via Vercel Env atau AI Studio) lalu aktifkan provider Email/Password.'
+        : 'Login/daftar dengan Email & Kata Sandi belum diaktifkan di Firebase Console Anda. Aktifkan provider Email/Password di Authentication → Sign-in method.';
+    }
+    if (msg.includes('auth/account-exists-with-different-credential')) {
+      return 'Email pada akun Facebook ini sudah terdaftar menggunakan metode masuk lain (Google atau Email & Sandi). Silakan masuk dengan metode sebelumnya.';
     }
     if (msg.includes('auth/popup-blocked') || msg.includes('auth/cancelled-popup-request')) {
       setErrorKind('popup-blocked');
-      return 'Jendela login Google diblokir oleh browser atau frame pratinjau. Klik "Buka di Tab Baru" di bawah atau izinkan pop-up pada browser Anda.';
+      return 'Jendela login pop-up diblokir oleh browser atau frame pratinjau. Klik "Buka di Tab Baru" di bawah atau izinkan pop-up pada browser Anda.';
     }
     if (
       msg.includes('auth/invalid-credential') ||
@@ -214,10 +240,10 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       return 'Email atau kata sandi belum cocok. Periksa kembali penulisan atau gunakan "Lupa kata sandi?".';
     }
     if (msg.includes('auth/user-not-found')) {
-      return 'Email tersebut belum terdaftar. Silakan masuk dengan Google atau buat akun staf terlebih dahulu.';
+      return 'Email tersebut belum terdaftar. Silakan masuk dengan Google/Facebook atau pilih tab "Daftar Akun Email".';
     }
     if (msg.includes('auth/email-already-in-use')) {
-      return 'Email ini sudah memiliki akun. Silakan langsung masuk menggunakan Google atau Email & Sandi.';
+      return 'Email ini sudah memiliki akun. Silakan masuk menggunakan Google, Facebook, atau Email & Sandi.';
     }
     if (msg.includes('auth/weak-password')) {
       return 'Kata sandi minimal harus 6 karakter agar aman.';
@@ -226,7 +252,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       return 'Terlalu banyak percobaan login berturut-turut. Mohon tunggu sebentar lalu coba lagi.';
     }
     if (msg.includes('auth/popup-closed-by-user')) {
-      return 'Jendela pilih akun Google ditutup sebelum selesai.';
+      return 'Jendela login ditutup sebelum selesai.';
     }
     return `Terjadi kendala saat masuk: ${msg}`;
   };
@@ -255,7 +281,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       }
     } catch (err) {
       recordFailedAttempt();
-      setErrorMsg(mapAuthError(err));
+      setErrorMsg(mapAuthError(err, 'email'));
     } finally {
       setLoading(false);
     }
@@ -278,7 +304,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         'Akun berhasil didaftarkan. Cek kotak masuk email Anda untuk klik tautan verifikasi.'
       );
     } catch (err) {
-      setErrorMsg(mapAuthError(err));
+      setErrorMsg(mapAuthError(err, 'email'));
     } finally {
       setLoading(false);
     }
@@ -296,7 +322,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         'Tautan atur ulang kata sandi sudah dikirim ke email Anda. Periksa kotak masuk atau folder spam.'
       );
     } catch (err) {
-      setErrorMsg(mapAuthError(err));
+      setErrorMsg(mapAuthError(err, 'email'));
     } finally {
       setLoading(false);
     }
@@ -315,7 +341,26 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         onClose();
       }
     } catch (err) {
-      setErrorMsg(mapAuthError(err));
+      setErrorMsg(mapAuthError(err, 'google'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleFacebookLogin = async () => {
+    setErrorMsg('');
+    setErrorKind('none');
+    setInfoMsg('');
+    setLoading(true);
+    try {
+      const authorized = await loginWithFacebook();
+      resetFailedAttempts();
+      if (authorized) {
+        onSuccess();
+        onClose();
+      }
+    } catch (err) {
+      setErrorMsg(mapAuthError(err, 'facebook'));
     } finally {
       setLoading(false);
     }
@@ -464,11 +509,20 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               </details>
             </div>
 
-            {needsVerification && (
+            {needsVerification && !(user.email || user.providerData?.find((p) => Boolean(p?.email))?.email) && (
+              <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-300 space-y-1.5">
+                <p className="font-semibold">Akun Tidak Memiliki Alamat Email</p>
+                <p className="leading-relaxed">
+                  Akun Facebook Anda tidak membagikan alamat email. Silakan keluar lalu masuk menggunakan Google Sekolah atau daftar dengan Email &amp; Kata Sandi.
+                </p>
+              </div>
+            )}
+
+            {needsVerification && Boolean(user.email || user.providerData?.find((p) => Boolean(p?.email))?.email) && (
               <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 space-y-3">
                 <p className="font-semibold">Langkah Berikutnya: Verifikasi Email Anda</p>
                 <p className="leading-relaxed">
-                  Klik tautan konfirmasi yang dikirim ke email Anda, atau jika Anda memakai akun Google sekolah, keluar lalu klik <strong>Masuk Cepat dengan Google Sekolah</strong> agar terverifikasi otomatis.
+                  Klik tautan konfirmasi yang dikirim ke email Anda, atau jika Anda memakai akun Google sekolah, keluar lalu klik <strong>Masuk dengan Google</strong> agar terverifikasi otomatis.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -651,72 +705,128 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
           </div>
         ) : (
           <div className="space-y-5">
-            {authMode === 'login' && (
-              <>
-                {domainAllowed === false && currentHostname && errorKind !== 'unauthorized-domain' && (
-                  <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 space-y-2.5">
-                    <p className="font-semibold">
-                      Domain &ldquo;{currentHostname}&rdquo; belum terdaftar di Firebase Auth
-                    </p>
-                    <p className="text-[11px] leading-relaxed">
-                      {isGoogleHostedStarterProject
-                        ? `Aplikasi ini masih memakai proyek Firebase bawaan AI Studio yang tidak mengizinkan domain luar (${currentHostname}). Hubungkan proyek Firebase milik Anda sendiri (via AI Studio atau Environment Variables Vercel) lalu tambahkan "${currentHostname}" ke Authorized domains di Firebase Console Anda.`
-                        : `Tambahkan "${currentHostname}" ke Firebase Console → Authentication → Settings → Authorized domains.`}
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={copyHostname}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold cursor-pointer"
-                      >
-                        {copiedDomain ? (
-                          <Check className="w-3 h-3 text-emerald-600" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
-                      </button>
+            {/* Quick Auth Mode Tabs */}
+            {authMode !== 'reset' && (
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className={`py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    authMode === 'login'
+                      ? 'bg-white dark:bg-slate-900 text-[#0F172A] dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                  }`}
+                >
+                  Masuk Akun
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMode('register')}
+                  className={`py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    authMode === 'register'
+                      ? 'bg-white dark:bg-slate-900 text-[#0F172A] dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
+                  }`}
+                >
+                  Buat Akun Email
+                </button>
+              </div>
+            )}
+
+            {domainAllowed === false && currentHostname && errorKind !== 'unauthorized-domain' && (
+              <details className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200">
+                <summary className="px-3.5 py-2.5 font-semibold cursor-pointer select-none flex items-center justify-between gap-2">
+                  <span>
+                    Info Domain ({currentHostname}): Panduan Hubungkan Firebase Sendiri
+                  </span>
+                </summary>
+                <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-amber-200/70 dark:border-amber-900/50">
+                  <p className="text-[11px] leading-relaxed">
+                    {isGoogleHostedStarterProject
+                      ? `Proyek bawaan AI Studio belum mengizinkan login Google/Facebook di domain luar (${currentHostname}) dan belum mengaktifkan Email/Password. Hubungkan proyek Firebase Anda sendiri lewat Environment Variables Vercel (VITE_FIREBASE_*), aktifkan Email/Password, Google, & Facebook di Firebase Console, lalu tambahkan "${currentHostname}" ke Authorized domains.`
+                      : `Untuk memakai login Google/Facebook di ${currentHostname}, tambahkan "${currentHostname}" ke Firebase Console → Authentication → Settings → Authorized domains.`}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={copyHostname}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      {copiedDomain ? (
+                        <Check className="w-3 h-3 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={copyVercelEnvTemplate}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      {copiedVercelEnv ? (
+                        <Check className="w-3 h-3 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>{copiedVercelEnv ? 'Env Vercel Disalin' : 'Salin Env Vercel'}</span>
+                    </button>
+                    <a
+                      href={
+                        !isGoogleHostedStarterProject && activeFirebaseConfig.projectId
+                          ? `https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`
+                          : 'https://console.firebase.google.com/'
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-700 text-white text-[11px] font-semibold hover:bg-amber-800"
+                    >
+                      <span>Buka Firebase Console</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    {suggestedPreviewUrl && !suggestedPreviewUrl.includes(currentHostname) && (
                       <a
-                        href={
-                          !isGoogleHostedStarterProject && activeFirebaseConfig.projectId
-                            ? `https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`
-                            : 'https://console.firebase.google.com/'
-                        }
+                        href={suggestedPreviewUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-700 text-white text-[11px] font-semibold hover:bg-amber-800"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
                       >
-                        <span>Buka Firebase Console</span>
+                        <span>Pratinjau AI Studio</span>
                         <ExternalLink className="w-3 h-3" />
                       </a>
-                      {suggestedPreviewUrl && !suggestedPreviewUrl.includes(currentHostname) && (
-                        <a
-                          href={suggestedPreviewUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
-                        >
-                          <span>Pratinjau AI Studio</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                    </div>
+                    )}
                   </div>
-                )}
+                </div>
+              </details>
+            )}
 
-                {/* 1-Click Google Login (Primary & Recommended) */}
+            {authMode === 'login' && (
+              <>
+                {/* Social Logins: Google & Facebook */}
                 <div className="space-y-2.5">
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={handleGoogleLogin}
-                    className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 text-white text-sm font-semibold transition-opacity cursor-pointer disabled:opacity-60"
-                  >
-                    <ShieldCheck className="w-4 h-4 text-sky-300 dark:text-white" />
-                    <span>Masuk Cepat dengan Google Sekolah</span>
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={handleGoogleLogin}
+                      className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 text-white text-xs font-semibold transition-opacity cursor-pointer disabled:opacity-60"
+                    >
+                      <ShieldCheck className="w-4 h-4 text-sky-300 dark:text-white shrink-0" />
+                      <span>Masuk Google</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={handleFacebookLogin}
+                      className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#1877F2] hover:opacity-95 text-white text-xs font-semibold transition-opacity cursor-pointer disabled:opacity-60"
+                    >
+                      <span className="font-display font-extrabold text-sm leading-none">f</span>
+                      <span>Masuk Facebook</span>
+                    </button>
+                  </div>
                   <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Admin Utama (<span className="font-mono">{PRIMARY_ADMIN_EMAIL}</span>) dan user yang sudah ditambahkan Admin dapat langsung masuk 1 klik dengan Google.
+                    Admin Utama (<span className="font-mono">{PRIMARY_ADMIN_EMAIL}</span>) dan user terdaftar dapat langsung masuk dengan Google, Facebook, atau Email &amp; Sandi.
                   </p>
                 </div>
 
@@ -962,17 +1072,17 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
                 {errorKind === 'unauthorized-domain' && (
                   <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 space-y-2 text-[11px] text-rose-800 dark:text-rose-200">
-                    <p className="font-semibold">Cara Mengatasi untuk Domain Ini:</p>
+                    <p className="font-semibold">Cara Mengatasi untuk Domain {currentHostname}:</p>
                     {isGoogleHostedStarterProject ? (
                       <ol className="list-decimal list-inside space-y-1 leading-relaxed">
                         <li>
-                          Aplikasi ini masih memakai proyek Firebase bawaan AI Studio yang tidak bisa diedit untuk domain luar (<code className="font-mono">{currentHostname}</code>).
+                          Aplikasi ini masih memakai proyek Firebase bawaan AI Studio sehingga <code className="font-mono">{currentHostname}</code> tidak bisa ditambahkan ke Authorized Domains-nya.
                         </li>
                         <li>
-                          Gunakan proyek Firebase milik sekolah Anda sendiri (pasang variabel <code className="font-mono">VITE_FIREBASE_*</code> di Vercel atau hubungkan lewat AI Studio), lalu tambahkan <code className="font-mono">{currentHostname}</code> di <strong>Authentication → Settings → Authorized domains</strong>.
+                          Hubungkan proyek Firebase milik Anda sendiri (pasang 7 variabel <code className="font-mono">VITE_FIREBASE_*</code> di Vercel atau berikan Project ID Firebase Anda di AI Studio), lalu tambahkan <code className="font-mono">{currentHostname}</code> di <strong>Authentication → Settings → Authorized domains</strong>.
                         </li>
                         <li>
-                          Atau coba masuk sementara melalui tombol <strong>Pratinjau AI Studio</strong> di bawah.
+                          Atau masuk sementara melalui tombol <strong>Pratinjau AI Studio</strong> di bawah.
                         </li>
                       </ol>
                     ) : (
@@ -995,6 +1105,18 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                           <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={copyVercelEnvTemplate}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 font-semibold hover:bg-rose-100/60 cursor-pointer"
+                      >
+                        {copiedVercelEnv ? (
+                          <Check className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedVercelEnv ? 'Env Vercel Disalin' : 'Salin Env Vercel'}</span>
+                      </button>
                       <a
                         href={
                           !isGoogleHostedStarterProject && activeFirebaseConfig.projectId
@@ -1038,17 +1160,41 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   </div>
                 )}
 
-                {errorKind === 'email-disabled' && activeFirebaseConfig.projectId && (
+                {(errorKind === 'email-disabled' || errorKind === 'facebook-disabled') && (
                   <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 flex flex-wrap gap-2">
-                    <a
-                      href={`https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/providers`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 text-white text-[11px] font-semibold hover:bg-rose-800"
+                    <button
+                      type="button"
+                      onClick={copyVercelEnvTemplate}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 text-[11px] font-semibold hover:bg-rose-100/60 cursor-pointer"
                     >
-                      <span>Aktifkan Email/Password di Firebase Console</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
+                      {copiedVercelEnv ? (
+                        <Check className="w-3 h-3 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>{copiedVercelEnv ? 'Env Vercel Disalin' : 'Salin Env Vercel'}</span>
+                    </button>
+                    {activeFirebaseConfig.projectId && (
+                      <a
+                        href={
+                          isGoogleHostedStarterProject
+                            ? 'https://console.firebase.google.com/'
+                            : `https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/providers`
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 text-white text-[11px] font-semibold hover:bg-rose-800"
+                      >
+                        <span>
+                          {isGoogleHostedStarterProject
+                            ? 'Buat / Buka Firebase Console'
+                            : errorKind === 'facebook-disabled'
+                              ? 'Aktifkan Facebook di Firebase Console'
+                              : 'Aktifkan Email/Password di Firebase Console'}
+                        </span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
                   </div>
                 )}
               </div>

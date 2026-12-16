@@ -337,21 +337,21 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
           <div className="flex items-center gap-2 mb-3">
             <KeyRound className="w-4 h-4 text-[#0284C7]" />
             <h3 className="font-display text-base font-bold text-[#0F172A] dark:text-white">
-              Aktivasi Login Staf Email &amp; Password
+              Aktivasi Login Email, Facebook &amp; Domain Vercel
             </h3>
           </div>
           <ol className="space-y-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed list-decimal list-inside">
             <li>
-              Buka <strong>Firebase Console</strong> → <strong>Authentication</strong> → tab <strong>Sign-in method</strong>.
+              Jika deploy di luar AI Studio (misal <code className="font-mono">humas-snowy.vercel.app</code>), buat/pakai proyek Firebase milik sendiri dan pasang 7 variabel <code className="font-mono">VITE_FIREBASE_*</code> di <strong>Vercel Environment Variables</strong>.
             </li>
             <li>
-              Klik <strong>Add new provider</strong> dan aktifkan <strong>Email/Password</strong> (selain Google Sign-In yang sudah aktif).
+              Buka <strong>Firebase Console</strong> → <strong>Authentication</strong> → <strong>Sign-in method</strong>, lalu aktifkan <strong>Google</strong>, <strong>Email/Password</strong>, dan/atau <strong>Facebook</strong> (isi App ID &amp; App Secret dari Meta for Developers).
             </li>
             <li>
-              Staf HUMAS dapat mendaftar di modal login dan memverifikasi emailnya, atau langsung login dengan akun Google sekolah.
+              Masuk ke <strong>Authentication</strong> → <strong>Settings</strong> → <strong>Authorized domains</strong>, lalu tambahkan domain Vercel Anda (contoh: <code className="font-mono">humas-snowy.vercel.app</code>).
             </li>
             <li>
-              Buka tab <strong>Pengaturan Role</strong> di Panel Admin ini untuk menetapkan email staf atau menyetujui permintaan akses mereka menjadi role <code className="font-mono">humas</code> atau <code className="font-mono">admin</code>.
+              Gunakan tab <strong>Tambah &amp; Kelola User</strong> di Panel Admin ini untuk langsung menambah akun staf atau menyetujui permintaan akses menjadi <code className="font-mono">humas</code> atau <code className="font-mono">admin</code>.
             </li>
           </ol>
         </div>

@@ -1,5 +1,5 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { FacebookAuthProvider, GoogleAuthProvider, getAuth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseAppletConfig from '../firebase-applet-config.json';
 
@@ -36,6 +36,8 @@ export const db = getFirestore(defaultApp, activeFirebaseConfig.firestoreDatabas
 export const auth = getAuth(defaultApp);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+export const facebookProvider = new FacebookAuthProvider();
+facebookProvider.addScope('email');
 
 export function getSecondaryAuth() {
   const existing = getApps().find((a) => a.name === 'AdminProvisioner');

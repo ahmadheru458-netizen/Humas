@@ -30,6 +30,7 @@ import {
   PRIMARY_ADMIN_EMAIL,
   auth,
   db,
+  facebookProvider,
   getSecondaryAuth,
   googleProvider,
   handleFirestoreError,
@@ -81,6 +82,7 @@ interface HumasContextValue {
   loginWithEmail: (email: string, password: string) => Promise<boolean>;
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<boolean>;
+  loginWithFacebook: () => Promise<boolean>;
   resendVerification: () => Promise<void>;
   refreshUserStatus: () => Promise<boolean>;
   requestPasswordReset: (email: string) => Promise<void>;
@@ -641,6 +643,12 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const loginWithGoogle = async (): Promise<boolean> => {
     const cred = await signInWithPopup(auth, googleProvider);
+    setUser(cred.user);
+    return resolveUserRole(cred.user);
+  };
+
+  const loginWithFacebook = async (): Promise<boolean> => {
+    const cred = await signInWithPopup(auth, facebookProvider);
     setUser(cred.user);
     return resolveUserRole(cred.user);
   };
@@ -1693,6 +1701,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         loginWithEmail,
         registerWithEmail,
         loginWithGoogle,
+        loginWithFacebook,
         resendVerification,
         refreshUserStatus,
         requestPasswordReset,

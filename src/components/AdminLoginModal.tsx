@@ -134,6 +134,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     isAccountDisabled,
     needsVerification,
     myRoleRequest,
+    firestoreIssue,
     loginWithEmail,
     registerWithEmail,
     loginWithGoogle,
@@ -170,7 +171,12 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const [loggingOut, setLoggingOut] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [errorKind, setErrorKind] = useState<
-    'none' | 'unauthorized-domain' | 'popup-blocked' | 'email-disabled' | 'facebook-disabled'
+    | 'none'
+    | 'unauthorized-domain'
+    | 'popup-blocked'
+    | 'email-disabled'
+    | 'facebook-disabled'
+    | 'different-credential'
   >('none');
   const [showDomainHelp, setShowDomainHelp] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
@@ -363,9 +369,13 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
   const copyHostname = useCallback(async () => {
     if (!currentHostname) return;
-    await navigator.clipboard.writeText(currentHostname);
-    setCopiedDomain(true);
-    setTimeout(() => setCopiedDomain(false), 2000);
+    try {
+      await navigator.clipboard.writeText(currentHostname);
+      setCopiedDomain(true);
+      setTimeout(() => setCopiedDomain(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
   }, [currentHostname]);
 
   const copyVercelEnvTemplate = useCallback(async () => {
@@ -378,9 +388,13 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       'VITE_FIREBASE_APP_ID="YOUR_APP_ID"',
       'VITE_FIREBASE_DATABASE_ID="(default)"',
     ].join('\n');
-    await navigator.clipboard.writeText(snippet);
-    setCopiedVercelEnv(true);
-    setTimeout(() => setCopiedVercelEnv(false), 2000);
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopiedVercelEnv(true);
+      setTimeout(() => setCopiedVercelEnv(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
   }, []);
 
   if (!isOpen) return null;
@@ -427,7 +441,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
     if (msg.includes('auth/unauthorized-domain')) {
       setErrorKind('unauthorized-domain');
-      return `Domain "${currentHostname || 'saat ini'}" belum terdaftar di Authorized Domains Firebase untuk login ${providerHint === 'facebook' ? 'Facebook' : 'Google'}.`;
+      return `Domain "${currentHostname || 'saat ini'}" belum terdaftar di Authorized Domains Firebase untuk login ${providerHint === 'facebook' ? 'Facebook' : providerHint === 'google' ? 'Google' : 'ini'}.`;
     }
     if (msg.includes('auth/operation-not-allowed')) {
       if (providerHint === 'facebook') {
@@ -438,15 +452,28 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       }
       setErrorKind('email-disabled');
       return isGoogleHostedStarterProject
-        ? 'Login/daftar Email & Kata Sandi belum aktif pada proyek Firebase bawaan AI Studio. Gunakan "Lanjutkan dengan Google" atau hubungkan proyek Firebase Anda sendiri.'
+        ? 'Login/daftar Email & Kata Sandi belum aktif pada proyek Firebase bawaan AI Studio. Gunakan "Lanjutkan Google" atau hubungkan proyek Firebase Anda sendiri.'
         : 'Login/daftar Email & Kata Sandi belum diaktifkan di Firebase Console Anda (Authentication → Sign-in method → Email/Password).';
     }
     if (msg.includes('auth/account-exists-with-different-credential')) {
-      return 'Email akun ini sudah terhubung dengan metode masuk lain (misalnya Google atau Email & Sandi). Silakan masuk dengan metode sebelumnya.';
+      setErrorKind('different-credential');
+      return 'Email akun ini sudah terhubung dengan metode masuk lain (misalnya Google atau Email & Sandi). Gunakan metode sebelumnya di bawah.';
     }
     if (msg.includes('auth/popup-blocked') || msg.includes('auth/cancelled-popup-request')) {
       setErrorKind('popup-blocked');
       return 'Jendela pop-up login diblokir oleh browser. Klik "Buka Halaman di Tab Baru" atau izinkan pop-up.';
+    }
+    if (msg.includes('auth/network-request-failed')) {
+      return 'Koneksi jaringan ke server Firebase Auth gagal. Periksa internet Anda atau nonaktifkan pemblokir skrip/VPN lalu coba lagi.';
+    }
+    if (msg.includes('auth/invalid-api-key') || msg.includes('auth/api-key-not-valid')) {
+      return 'API Key Firebase tidak valid. Periksa variabel VITE_FIREBASE_API_KEY pada konfigurasi deployment Anda.';
+    }
+    if (msg.includes('auth/user-disabled')) {
+      return 'Akun ini telah dinonaktifkan pada sistem Firebase Authentication.';
+    }
+    if (msg.includes('auth/missing-email')) {
+      return 'Akun ini tidak menyediakan alamat email. Silakan masuk dengan Google atau Email & Kata Sandi.';
     }
     if (
       msg.includes('auth/invalid-credential') ||
@@ -946,6 +973,13 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   Akses aktif sebagai{' '}
                   <strong>{staffRole === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'}</strong>. Siap mengelola data kemitraan.
                 </span>
+              </div>
+            )}
+
+            {firestoreIssue && (
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{firestoreIssue}</span>
               </div>
             )}
 
@@ -1669,6 +1703,20 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                           <span>Buka Halaman di Tab Baru</span>
                           <ExternalLink className="w-3 h-3" />
                         </a>
+                      </div>
+                    )}
+
+                    {errorKind === 'different-credential' && (
+                      <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleGoogleLogin()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 text-[#0F172A] dark:text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          <GoogleIcon className="w-3.5 h-3.5" />
+                          <span>Lanjutkan dengan Google</span>
+                        </button>
                       </div>
                     )}
                   </div>

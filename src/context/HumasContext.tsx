@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   User,
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -26,15 +27,16 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  FirestoreHealthResult,
   OperationType,
   PRIMARY_ADMIN_EMAIL,
   auth,
+  checkFirestoreHealth,
   db,
   facebookProvider,
   getSecondaryAuth,
   googleProvider,
   handleFirestoreError,
-  testFirestoreConnection,
 } from '../firebase';
 import {
   ActivityGallery,
@@ -99,6 +101,8 @@ interface HumasContextValue {
   usingFallbackPublications: boolean;
   loadingData: boolean;
   firestoreConnected: boolean;
+  firestoreHealth: FirestoreHealthResult;
+  firestoreIssue: string;
 
   // Admin Role Management Data
   staffAccounts: StaffAccount[];
@@ -202,12 +206,27 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Auth & RBAC state
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [roleReady, setRoleReady] = useState(false);
   const [staffRole, setStaffRole] = useState<StaffRole | null>(null);
   const [isAccountDisabled, setIsAccountDisabled] = useState(false);
   const [myRoleRequest, setMyRoleRequest] = useState<RoleRequest | null>(null);
   const [firestoreConnected, setFirestoreConnected] = useState(true);
+  const [firestoreHealth, setFirestoreHealth] = useState<FirestoreHealthResult>({ connected: true });
+  const [firestoreIssue, setFirestoreIssue] = useState('');
+  const [listenerError, setListenerError] = useState<Error | null>(null);
   const [, setUserRevision] = useState(0);
   const bootstrapInFlightRef = useRef<Record<string, Promise<boolean>>>({});
+
+  const reportListenerError = useCallback(
+    (error: unknown, operationType: OperationType, path: string | null) => {
+      try {
+        handleFirestoreError(error, operationType, path);
+      } catch (wrapped) {
+        setListenerError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+    []
+  );
 
   // Google Spreadsheet Sync metadata state
   const [spreadsheetUrl, setSpreadsheetUrl] = useState<string>(
@@ -229,7 +248,13 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   useEffect(() => {
-    testFirestoreConnection().then((ok) => setFirestoreConnected(ok));
+    checkFirestoreHealth().then((health) => {
+      setFirestoreHealth(health);
+      setFirestoreConnected(health.connected);
+      if (!health.connected && health.message) {
+        setFirestoreIssue(health.message);
+      }
+    });
   }, []);
 
   const resolveUserRole = useCallback(async (firebaseUser: User | null): Promise<boolean> => {
@@ -248,12 +273,26 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       .trim()
       .toLowerCase();
 
+    if (!normalizedEmail) {
+      setStaffRole(null);
+      setIsAccountDisabled(false);
+      setMyRoleRequest(null);
+      setRoleReady(true);
+      return false;
+    }
+
     try {
       const roleRef = doc(db, 'admins', firebaseUser.uid);
       let roleSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
       try {
         roleSnap = await getDoc(roleRef);
-      } catch {
+      } catch (readErr) {
+        const readMsg = readErr instanceof Error ? readErr.message : String(readErr);
+        if (readMsg.toLowerCase().includes('not-found') || readMsg.toLowerCase().includes('offline')) {
+          setFirestoreIssue(
+            'Database Firestore belum tersedia atau koneksi sedang offline. Periksa konfigurasi Firebase Anda.'
+          );
+        }
         roleSnap = null;
       }
 
@@ -323,10 +362,19 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           })
-            .then(() => true)
-            .catch((err) => {
-              console.error('Bootstrap Admin Utama gagal:', err);
+            .then(() => {
+              setFirestoreIssue('');
               return true;
+            })
+            .catch((err) => {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              console.error('Bootstrap Admin Utama gagal:', errMsg);
+              if (errMsg.toLowerCase().includes('permission') || errMsg.toLowerCase().includes('insufficient')) {
+                setFirestoreIssue(
+                  'Aturan keamanan Firestore (firestore.rules) belum diterapkan pada proyek Firebase ini, sehingga profil Admin Utama belum dapat ditulis.'
+                );
+              }
+              return false;
             })
             .finally(() => {
               delete bootstrapInFlightRef.current[key];
@@ -336,6 +384,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setStaffRole('admin');
         setIsAccountDisabled(false);
         setMyRoleRequest(null);
+        setRoleReady(true);
         return true;
       }
 
@@ -392,28 +441,48 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       setStaffRole(null);
       setIsAccountDisabled(false);
+      setRoleReady(true);
       return false;
     } catch {
       const fallbackAdmin =
         normalizedEmail === PRIMARY_ADMIN_EMAIL && firebaseUser.emailVerified;
       setStaffRole(fallbackAdmin ? 'admin' : null);
       setIsAccountDisabled(false);
+      setRoleReady(true);
       return fallbackAdmin;
     }
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      setUser(firebaseUser);
-      await resolveUserRole(firebaseUser);
-      setAuthReady(true);
+    getRedirectResult(auth).catch(() => {
+      // Ignore redirect fallback errors on boot
     });
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      async (firebaseUser) => {
+        setRoleReady(false);
+        setUser(firebaseUser);
+        try {
+          await resolveUserRole(firebaseUser);
+        } finally {
+          setRoleReady(true);
+          setAuthReady(true);
+        }
+      },
+      (err) => {
+        console.error('Auth listener error:', err);
+        setUser(null);
+        setStaffRole(null);
+        setRoleReady(true);
+        setAuthReady(true);
+      }
+    );
     return unsubscribe;
   }, [resolveUserRole]);
 
   // Live role watcher for logged-in staff so role edits or revocations take effect immediately
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !roleReady || !user) return;
     const unsubRole = onSnapshot(
       doc(db, 'admins', user.uid),
       (snap) => {
@@ -546,7 +615,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Staff-only real-time listener for partnership inquiries (Admin + HUMAS)
   useEffect(() => {
-    if (!authReady || !isAuthorizedStaff) {
+    if (!authReady || !roleReady || !isAuthorizedStaff) {
       setLiveInquiries([]);
       return;
     }
@@ -564,15 +633,15 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'partnership_inquiries');
+        reportListenerError(error, OperationType.LIST, 'partnership_inquiries');
       }
     );
     return unsubInq;
-  }, [authReady, isAuthorizedStaff]);
+  }, [authReady, roleReady, isAuthorizedStaff, reportListenerError]);
 
   // Strict Admin-only listeners for Pengaturan Role & Credentials
   useEffect(() => {
-    if (!authReady || !isAdmin) {
+    if (!authReady || !roleReady || !isAdmin) {
       setStaffAccounts([]);
       setAdminCredentials({});
       setRoleInvites([]);
@@ -587,7 +656,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           snap.docs.map((d) => ({ uid: d.id, ...(d.data() as Omit<StaffAccount, 'uid'>) }))
         );
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'admins')
+      (error) => reportListenerError(error, OperationType.LIST, 'admins')
     );
 
     const unsubCreds = onSnapshot(
@@ -599,7 +668,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         setAdminCredentials(map);
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'admin_credentials')
+      (error) => reportListenerError(error, OperationType.LIST, 'admin_credentials')
     );
 
     const unsubInvites = onSnapshot(
@@ -607,7 +676,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (snap) => {
         setRoleInvites(snap.docs.map((d) => d.data() as RoleInvite));
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'role_invites')
+      (error) => reportListenerError(error, OperationType.LIST, 'role_invites')
     );
 
     const unsubRequests = onSnapshot(
@@ -615,7 +684,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (snap) => {
         setRoleRequests(snap.docs.map((d) => d.data() as RoleRequest));
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'role_requests')
+      (error) => reportListenerError(error, OperationType.LIST, 'role_requests')
     );
 
     return () => {
@@ -624,18 +693,22 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubInvites();
       unsubRequests();
     };
-  }, [authReady, isAdmin]);
+  }, [authReady, roleReady, isAdmin, reportListenerError]);
 
   // Auth actions
   const loginWithEmail = async (email: string, password: string): Promise<boolean> => {
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const cred = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
     setUser(cred.user);
     return resolveUserRole(cred.user);
   };
 
   const registerWithEmail = async (name: string, email: string, password: string) => {
-    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-    await updateProfile(cred.user, { displayName: name.trim() });
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = name.trim().slice(0, 100);
+    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+    if (cleanName) {
+      await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+    }
     await sendEmailVerification(cred.user).catch(() => {});
     setUser(cred.user);
     setUserRevision((prev) => prev + 1);
@@ -678,7 +751,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const requestPasswordReset = async (email: string) => {
-    await sendPasswordResetEmail(auth, email.trim());
+    await sendPasswordResetEmail(auth, email.trim().toLowerCase());
   };
 
   const logout = async () => {
@@ -686,6 +759,8 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setStaffRole(null);
     setIsAccountDisabled(false);
     setMyRoleRequest(null);
+    setFirestoreIssue('');
+    setListenerError(null);
   };
 
   const submitRoleRequest = async (name: string, requestedNote: string) => {
@@ -1703,6 +1778,10 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  if (listenerError) {
+    throw listenerError;
+  }
+
   return (
     <HumasContext.Provider
       value={{
@@ -1735,6 +1814,8 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         usingFallbackPublications,
         loadingData,
         firestoreConnected,
+        firestoreHealth,
+        firestoreIssue,
         staffAccounts,
         adminCredentials,
         roleInvites,

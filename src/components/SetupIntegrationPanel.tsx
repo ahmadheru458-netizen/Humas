@@ -20,9 +20,14 @@ import {
   validateGasWebAppUrl,
 } from '../utils/driveUploader';
 import { useHumas } from '../context/HumasContext';
+import {
+  activeFirebaseConfig,
+  isGoogleHostedStarterProject,
+  usingEnvFirebaseOverride,
+} from '../firebase';
 
 export const SetupIntegrationPanel: React.FC = () => {
-  const { seedSampleDataToFirestore, spreadsheetUrl } = useHumas();
+  const { seedSampleDataToFirestore, spreadsheetUrl, firestoreConnected, firestoreHealth } = useHumas();
   const [gasUrlInput, setGasUrlInput] = useState(getGasWebAppUrl());
   const [gasConfigured, setGasConfigured] = useState(isGasConfigured());
   const [copiedCode, setCopiedCode] = useState(false);
@@ -124,15 +129,23 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
   };
 
   const handleCopyCode = async () => {
-    await navigator.clipboard.writeText(GAS_CODE_GS_TEMPLATE);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2000);
+    try {
+      await navigator.clipboard.writeText(GAS_CODE_GS_TEMPLATE);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
   };
 
   const handleCopyEnv = async () => {
-    await navigator.clipboard.writeText(envSnippet);
-    setCopiedEnv(true);
-    setTimeout(() => setCopiedEnv(false), 2000);
+    try {
+      await navigator.clipboard.writeText(envSnippet);
+      setCopiedEnv(true);
+      setTimeout(() => setCopiedEnv(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
   };
 
   const handleSeed = async () => {
@@ -340,9 +353,41 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
               Aktivasi Login Email, Facebook &amp; Domain Vercel
             </h3>
           </div>
+
+          <div className="mb-4 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs space-y-1">
+            <p className="text-slate-500 dark:text-slate-400">
+              Proyek Firebase Aktif:{' '}
+              <strong className="font-mono text-[#0F172A] dark:text-white">
+                {activeFirebaseConfig.projectId || 'Belum terpasang'}
+              </strong>{' '}
+              ({usingEnvFirebaseOverride ? 'Env Vercel / .env' : 'Bawaan AI Studio'})
+            </p>
+            <p className="text-slate-500 dark:text-slate-400">
+              Status Firestore:{' '}
+              <strong
+                className={
+                  firestoreConnected
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }
+              >
+                {firestoreConnected
+                  ? firestoreHealth.reason === 'rules_missing'
+                    ? 'Terhubung (Aturan Rules Perlu Diterapkan)'
+                    : 'Terhubung Normal'
+                  : firestoreHealth.message || 'Offline / Belum Dikonfigurasi'}
+              </strong>
+            </p>
+            {isGoogleHostedStarterProject && (
+              <p className="text-amber-700 dark:text-amber-300 pt-1 leading-relaxed">
+                Catatan: Proyek bawaan AI Studio hanya mengizinkan domain preview AI Studio dan Login Google. Untuk domain luar (Vercel), Email/Sandi, dan Facebook, hubungkan proyek Firebase milik sekolah Anda sendiri.
+              </p>
+            )}
+          </div>
+
           <ol className="space-y-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed list-decimal list-inside">
             <li>
-              Jika deploy di luar AI Studio (misal <code className="font-mono">humas-snowy.vercel.app</code>), buat/pakai proyek Firebase milik sendiri dan pasang 7 variabel <code className="font-mono">VITE_FIREBASE_*</code> di <strong>Vercel Environment Variables</strong>.
+              Jika deploy di luar AI Studio (misal <code className="font-mono">humas-snowy.vercel.app</code>), pakai proyek Firebase milik sendiri dan pasang 7 variabel <code className="font-mono">VITE_FIREBASE_*</code> di <strong>Vercel Environment Variables</strong> lalu lakukan Redeploy.
             </li>
             <li>
               Buka <strong>Firebase Console</strong> → <strong>Authentication</strong> → <strong>Sign-in method</strong>, lalu aktifkan <strong>Google</strong>, <strong>Email/Password</strong>, dan/atau <strong>Facebook</strong> (isi App ID &amp; App Secret dari Meta for Developers).
@@ -351,7 +396,10 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
               Masuk ke <strong>Authentication</strong> → <strong>Settings</strong> → <strong>Authorized domains</strong>, lalu tambahkan domain Vercel Anda (contoh: <code className="font-mono">humas-snowy.vercel.app</code>).
             </li>
             <li>
-              Gunakan tab <strong>Tambah &amp; Kelola User</strong> di Panel Admin ini untuk langsung menambah akun staf atau menyetujui permintaan akses menjadi <code className="font-mono">humas</code> atau <code className="font-mono">admin</code>.
+              Pada proyek Firebase baru, buka <strong>Firestore Database</strong> → <strong>Rules</strong> lalu tempel isi berkas <code className="font-mono">firestore.rules</code> dari repositori dan klik <strong>Publish</strong>.
+            </li>
+            <li>
+              Gunakan tab <strong>Tambah &amp; Kelola User</strong> di Panel Admin ini untuk menambah akun staf atau menyetujui permintaan akses menjadi <code className="font-mono">humas</code> atau <code className="font-mono">admin</code>.
             </li>
           </ol>
         </div>

@@ -1,48 +1,101 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { FacebookAuthProvider, GoogleAuthProvider, getAuth } from 'firebase/auth';
+import {
+  FacebookAuthProvider,
+  GoogleAuthProvider,
+  browserLocalPersistence,
+  getAuth,
+  inMemoryPersistence,
+  initializeAuth,
+  setPersistence,
+} from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseAppletConfig from '../firebase-applet-config.json';
 
-const envConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID,
-};
+function cleanEnv(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().replace(/^["']+|["']+$/g, '').trim();
+  if (!trimmed || /^YOUR_/i.test(trimmed) || trimmed === 'MY_APP_URL') {
+    return '';
+  }
+  return trimmed;
+}
 
-const hasEnvOverride = Boolean(envConfig.apiKey && envConfig.projectId && envConfig.appId);
+const envApiKey = cleanEnv(import.meta.env.VITE_FIREBASE_API_KEY);
+const envAuthDomain = cleanEnv(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN);
+const envProjectId = cleanEnv(import.meta.env.VITE_FIREBASE_PROJECT_ID);
+const envStorageBucket = cleanEnv(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET);
+const envMessagingSenderId = cleanEnv(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID);
+const envAppId = cleanEnv(import.meta.env.VITE_FIREBASE_APP_ID);
+const envDatabaseId = cleanEnv(import.meta.env.VITE_FIREBASE_DATABASE_ID);
 
-export const activeFirebaseConfig = hasEnvOverride
+export const usingEnvFirebaseOverride = Boolean(envApiKey && envProjectId && envAppId);
+
+export const activeFirebaseConfig = usingEnvFirebaseOverride
   ? {
-      ...firebaseAppletConfig,
-      ...envConfig,
-      firestoreDatabaseId:
-        import.meta.env.VITE_FIREBASE_DATABASE_ID || '(default)',
+      projectId: envProjectId,
+      appId: envAppId,
+      apiKey: envApiKey,
+      authDomain: envAuthDomain || `${envProjectId}.firebaseapp.com`,
+      firestoreDatabaseId: envDatabaseId || '(default)',
+      storageBucket: envStorageBucket || `${envProjectId}.firebasestorage.app`,
+      messagingSenderId: envMessagingSenderId || '',
+      measurementId: '',
+      oAuthClientId: '',
+      recaptchaSiteKey: '',
     }
   : firebaseAppletConfig;
+
+export const isFirebaseConfigValid = Boolean(
+  activeFirebaseConfig.apiKey &&
+    activeFirebaseConfig.projectId &&
+    activeFirebaseConfig.appId
+);
 
 export const isGoogleHostedStarterProject =
   Boolean(activeFirebaseConfig.projectId) &&
   activeFirebaseConfig.projectId.startsWith('gen-lang-client-');
 
-export const OFFICIAL_APP_URL = (import.meta.env.VITE_OFFICIAL_APP_URL || '').replace(/\/+$/, '');
+export const OFFICIAL_APP_URL = cleanEnv(import.meta.env.VITE_OFFICIAL_APP_URL).replace(
+  /\/+$/,
+  ''
+);
 
 const defaultApp =
   getApps().find((a) => a.name === '[DEFAULT]') ?? initializeApp(activeFirebaseConfig);
 
-export const db = getFirestore(defaultApp, activeFirebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(
+  defaultApp,
+  activeFirebaseConfig.firestoreDatabaseId || '(default)'
+);
 export const auth = getAuth(defaultApp);
+if (typeof window !== 'undefined') {
+  setPersistence(auth, browserLocalPersistence).catch(() => {
+    // Fallback gracefully in restricted browser contexts
+  });
+}
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
 export const facebookProvider = new FacebookAuthProvider();
 facebookProvider.addScope('email');
+facebookProvider.setCustomParameters({ display: 'popup' });
 
 export function getSecondaryAuth() {
   const existing = getApps().find((a) => a.name === 'AdminProvisioner');
-  const secondaryApp = existing ?? initializeApp(activeFirebaseConfig, 'AdminProvisioner');
-  return getAuth(secondaryApp);
+  if (existing) {
+    const secAuth = getAuth(existing);
+    setPersistence(secAuth, inMemoryPersistence).catch(() => {});
+    return secAuth;
+  }
+  const secondaryApp = initializeApp(activeFirebaseConfig, 'AdminProvisioner');
+  try {
+    return initializeAuth(secondaryApp, { persistence: inMemoryPersistence });
+  } catch {
+    const secAuth = getAuth(secondaryApp);
+    setPersistence(secAuth, inMemoryPersistence).catch(() => {});
+    return secAuth;
+  }
 }
 
 export const PRIMARY_ADMIN_EMAIL = 'ahmad.heru458@guru.smk.belajar.id';
@@ -99,16 +152,53 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testFirestoreConnection(): Promise<boolean> {
+export interface FirestoreHealthResult {
+  connected: boolean;
+  reason?: 'offline' | 'config_error' | 'database_not_found' | 'rules_missing';
+  message?: string;
+}
+
+export async function checkFirestoreHealth(): Promise<FirestoreHealthResult> {
+  if (!isFirebaseConfigValid) {
+    return {
+      connected: false,
+      reason: 'config_error',
+      message: 'Konfigurasi Firebase belum lengkap.',
+    };
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
+    return { connected: true };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    const raw = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (raw.includes('the client is offline')) {
       console.error('Koneksi Firestore offline. Periksa konfigurasi Firebase.');
-      return false;
+      return {
+        connected: false,
+        reason: 'offline',
+        message: 'Koneksi ke server Firestore sedang offline atau terblokir jaringan.',
+      };
     }
-    // Permission or not-found still confirms server reachability
-    return true;
+    if (raw.includes('not-found') || raw.includes('does not exist')) {
+      return {
+        connected: false,
+        reason: 'database_not_found',
+        message: `Database Firestore "${activeFirebaseConfig.firestoreDatabaseId || '(default)'}" belum ditemukan di proyek ${activeFirebaseConfig.projectId}.`,
+      };
+    }
+    if (raw.includes('permission-denied') || raw.includes('missing or insufficient permissions')) {
+      return {
+        connected: true,
+        reason: 'rules_missing',
+        message: 'Server terhubung, namun aturan keamanan Firestore (firestore.rules) belum diterapkan pada proyek ini.',
+      };
+    }
+    return { connected: true };
   }
 }
+
+export async function testFirestoreConnection(): Promise<boolean> {
+  const health = await checkFirestoreHealth();
+  return health.connected;
+}
+

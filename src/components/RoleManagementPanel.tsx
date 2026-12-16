@@ -353,9 +353,28 @@ export const RoleManagementPanel: React.FC = () => {
         : `Metode Masuk: Klik "Login Admin / Staf" → "Lanjutkan Google" atau "Lanjutkan Facebook" memakai email di atas`,
       portalUrl ? `Link Portal: ${portalUrl}` : '',
     ].filter(Boolean);
-    await navigator.clipboard.writeText(lines.join('\n'));
-    setCopiedShare(true);
-    setTimeout(() => setCopiedShare(false), 2000);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedShare(true);
+      setTimeout(() => setCopiedShare(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleSafeAction = async (task: () => Promise<void>, successText?: string) => {
+    setFeedback(null);
+    try {
+      await task();
+      if (successText) {
+        setFeedback({ type: 'ok', text: successText });
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal memperbarui pengaturan pengguna.',
+      });
+    }
   };
 
   const openInspectPasswordModal = (acc: StaffAccount) => {
@@ -481,9 +500,13 @@ export const RoleManagementPanel: React.FC = () => {
       : `Portal HumasLoka\nNama: ${acc.name}\nEmail: ${acc.email}\nRole: ${
           acc.role === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'
         }\nMetode Masuk: Lanjutkan Google / Facebook${portalUrl ? `\nLink: ${portalUrl}` : ''}`;
-    await navigator.clipboard.writeText(text);
-    setCopiedUid(acc.uid);
-    setTimeout(() => setCopiedUid(null), 2000);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedUid(acc.uid);
+      setTimeout(() => setCopiedUid(null), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
   };
 
   const executeConfirmDelete = async () => {
@@ -609,7 +632,12 @@ export const RoleManagementPanel: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => approveRoleRequest(req, 'humas')}
+                      onClick={() =>
+                        handleSafeAction(
+                          () => approveRoleRequest(req, 'humas'),
+                          `${req.name} resmi disetujui sebagai Staf HUMAS.`
+                        )
+                      }
                       className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
                         !askedAdmin
                           ? 'bg-[#0284C7] hover:bg-[#0369A1] text-white'
@@ -621,7 +649,12 @@ export const RoleManagementPanel: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => approveRoleRequest(req, 'admin')}
+                      onClick={() =>
+                        handleSafeAction(
+                          () => approveRoleRequest(req, 'admin'),
+                          `${req.name} resmi disetujui sebagai Admin Sekolah.`
+                        )
+                      }
                       className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
                         askedAdmin
                           ? 'bg-[#0284C7] hover:bg-[#0369A1] text-white'
@@ -1125,11 +1158,13 @@ export const RoleManagementPanel: React.FC = () => {
                             disabled={!canManageTarget}
                             aria-label={`Ubah role untuk ${acc.email}`}
                             onChange={(e) =>
-                              updateStaffAccount(acc.uid, {
-                                name: acc.name,
-                                role: e.target.value as StaffRole,
-                                isActive: acc.isActive,
-                              })
+                              handleSafeAction(() =>
+                                updateStaffAccount(acc.uid, {
+                                  name: acc.name,
+                                  role: e.target.value as StaffRole,
+                                  isActive: acc.isActive,
+                                })
+                              )
                             }
                             className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold disabled:opacity-60 cursor-pointer"
                           >
@@ -1143,11 +1178,13 @@ export const RoleManagementPanel: React.FC = () => {
                             type="button"
                             disabled={!canManageTarget}
                             onClick={() =>
-                              updateStaffAccount(acc.uid, {
-                                name: acc.name,
-                                role: acc.role,
-                                isActive: !acc.isActive,
-                              })
+                              handleSafeAction(() =>
+                                updateStaffAccount(acc.uid, {
+                                  name: acc.name,
+                                  role: acc.role,
+                                  isActive: !acc.isActive,
+                                })
+                              )
                             }
                             className={`inline-flex items-center gap-1.5 text-xs font-semibold disabled:opacity-60 cursor-pointer ${
                               acc.isActive
@@ -1261,7 +1298,9 @@ export const RoleManagementPanel: React.FC = () => {
                         value={inv.role}
                         aria-label={`Ubah role undangan ${inv.email}`}
                         onChange={(e) =>
-                          updateRoleInvite(inv.email, inv.name, e.target.value as StaffRole)
+                          handleSafeAction(() =>
+                            updateRoleInvite(inv.email, inv.name, e.target.value as StaffRole)
+                          )
                         }
                         className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold cursor-pointer"
                       >

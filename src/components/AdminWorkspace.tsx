@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   ExternalLink,
   FileSpreadsheet,
@@ -77,6 +78,7 @@ export const AdminWorkspace: React.FC<{ onBackToPublic: () => void }> = ({
     publicationList,
     inquiryList,
     roleRequests,
+    firestoreIssue,
     saveMouPartner,
     removeMouPartner,
     addActivityGallery,
@@ -89,6 +91,7 @@ export const AdminWorkspace: React.FC<{ onBackToPublic: () => void }> = ({
 
   const [activeTab, setActiveTab] = useState<AdminTab>('mou');
   const [loggingOut, setLoggingOut] = useState(false);
+  const [inboxError, setInboxError] = useState('');
 
   // --- Confirm Delete State ---
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
@@ -463,6 +466,25 @@ export const AdminWorkspace: React.FC<{ onBackToPublic: () => void }> = ({
         </div>
       </div>
 
+      {/* Firestore Diagnostic Notice (if custom project missing rules or offline) */}
+      {firestoreIssue && (
+        <div className="mb-6 rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <span className="leading-relaxed">{firestoreIssue}</span>
+          </div>
+          {isAdmin && resolvedTab !== 'integrasi' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('integrasi')}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0 cursor-pointer"
+            >
+              Buka Pengaturan Firebase
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Admin Navigation Tabs */}
       <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-slate-100 dark:bg-slate-800/80 rounded-xl w-fit mb-8">
         {tabs.map((tab) => {
@@ -728,6 +750,10 @@ export const AdminWorkspace: React.FC<{ onBackToPublic: () => void }> = ({
             Kotak Masuk Pengajuan Kerja Sama Mitra
           </h2>
 
+          {inboxError && (
+            <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{inboxError}</p>
+          )}
+
           <div className="space-y-4">
             {inquiryList.map((inq) => (
               <div
@@ -755,9 +781,18 @@ export const AdminWorkspace: React.FC<{ onBackToPublic: () => void }> = ({
                     <select
                       value={inq.status}
                       disabled={Boolean(inq.isDemo)}
-                      onChange={(e) =>
-                        updateInquiryStatus(inq.id, e.target.value as InquiryStatus)
-                      }
+                      onChange={async (e) => {
+                        setInboxError('');
+                        try {
+                          await updateInquiryStatus(inq.id, e.target.value as InquiryStatus);
+                        } catch (err) {
+                          setInboxError(
+                            err instanceof Error
+                              ? err.message
+                              : 'Gagal memperbarui status pengajuan.'
+                          );
+                        }
+                      }}
                       aria-label={`Status pengajuan ${inq.organizationName}`}
                       className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-[#0F172A] dark:text-white cursor-pointer"
                     >

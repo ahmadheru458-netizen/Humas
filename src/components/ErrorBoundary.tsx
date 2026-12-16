@@ -1,5 +1,7 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { AlertTriangle, LogOut, RotateCcw } from 'lucide-react';
+import { signOut } from 'firebase/auth';
+import { auth } from '../firebase';
 
 interface Props {
   children: ReactNode;
@@ -37,6 +39,15 @@ export class ErrorBoundary extends Component<Props, State> {
     this.setState({ hasError: false, errorMessage: '' });
   };
 
+  private handleSignOutAndReset = async (): Promise<void> => {
+    try {
+      await signOut(auth);
+    } catch {
+      // Ignore sign out errors
+    }
+    this.setState({ hasError: false, errorMessage: '' });
+  };
+
   public render(): ReactNode {
     if (this.state.hasError) {
       return (
@@ -51,14 +62,24 @@ export class ErrorBoundary extends Component<Props, State> {
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mb-6">
               {this.state.errorMessage}
             </p>
-            <button
-              type="button"
-              onClick={this.handleReset}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F172A] dark:bg-[#0284C7] text-white text-sm font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
-            >
-              <RotateCcw className="w-4 h-4" />
-              Muat Ulang Tampilan
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={this.handleReset}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F172A] dark:bg-[#0284C7] text-white text-sm font-medium hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Muat Ulang Tampilan</span>
+              </button>
+              <button
+                type="button"
+                onClick={this.handleSignOutAndReset}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Keluar Akun &amp; Pulihkan</span>
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -67,3 +88,4 @@ export class ErrorBoundary extends Component<Props, State> {
     return this.props.children;
   }
 }
+

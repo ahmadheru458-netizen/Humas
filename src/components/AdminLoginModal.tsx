@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -8,13 +8,15 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
-  Lock,
   LogOut,
   Mail,
   RefreshCw,
   Send,
+  Shield,
   ShieldCheck,
+  UserCheck,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -25,6 +27,7 @@ import {
   activeFirebaseConfig,
   isGoogleHostedStarterProject,
 } from '../firebase';
+import { StaffRole } from '../types/humas';
 
 interface AdminLoginModalProps {
   isOpen: boolean;
@@ -32,9 +35,92 @@ interface AdminLoginModalProps {
   onSuccess: () => void;
 }
 
+type SavedProvider = 'google' | 'facebook' | 'email';
+
+interface SavedAccountProfile {
+  email: string;
+  name: string;
+  photoURL?: string;
+  provider: SavedProvider;
+  roleLabel?: string;
+  lastUsedAt: number;
+}
+
 const LOCKOUT_KEY = 'humasloka_login_lockout_until';
 const FAIL_COUNT_KEY = 'humasloka_login_fail_count';
 const REMEMBER_EMAIL_KEY = 'humasloka_remembered_email';
+const SAVED_PROFILES_KEY = 'humasloka_saved_profiles';
+const PENDING_REQUEST_KEY = 'humasloka_pending_role_request';
+
+const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+    />
+  </svg>
+);
+
+const FacebookIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
+    <path d="M22.675 0H1.325C.593 0 0 .593 0 1.325v21.351C0 23.407.593 24 1.325 24H12.82v-9.294H9.692v-3.622h3.128V8.413c0-3.1 1.893-4.788 4.659-4.788 1.325 0 2.463.099 2.795.143v3.24l-1.918.001c-1.504 0-1.795.715-1.795 1.763v2.313h3.587l-.467 3.622h-3.12V24h6.116c.73 0 1.323-.593 1.323-1.325V1.325C24 .593 23.407 0 22.675 0Z" />
+  </svg>
+);
+
+function getInitials(name: string, email: string): string {
+  const source = (name || email || 'HL').trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+function loadSavedProfiles(): SavedAccountProfile[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(SAVED_PROFILES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.email === 'string')
+      .slice(0, 4);
+  } catch {
+    return [];
+  }
+}
+
+function saveProfileToDevice(profile: SavedAccountProfile): SavedAccountProfile[] {
+  if (typeof window === 'undefined') return [];
+  const current = loadSavedProfiles().filter(
+    (p) => p.email.toLowerCase() !== profile.email.toLowerCase()
+  );
+  const next = [profile, ...current].slice(0, 4);
+  window.localStorage.setItem(SAVED_PROFILES_KEY, JSON.stringify(next));
+  return next;
+}
+
+function removeProfileFromDevice(email: string): SavedAccountProfile[] {
+  if (typeof window === 'undefined') return [];
+  const next = loadSavedProfiles().filter(
+    (p) => p.email.toLowerCase() !== email.toLowerCase()
+  );
+  window.localStorage.setItem(SAVED_PROFILES_KEY, JSON.stringify(next));
+  return next;
+}
 
 export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   isOpen,
@@ -59,6 +145,12 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     logout,
   } = useHumas();
 
+  const [savedProfiles, setSavedProfiles] = useState<SavedAccountProfile[]>(() =>
+    loadSavedProfiles()
+  );
+  const [selectedQuickProfile, setSelectedQuickProfile] = useState<SavedAccountProfile | null>(null);
+  const [useOtherAccount, setUseOtherAccount] = useState(false);
+
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState(() => {
@@ -71,16 +163,23 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   });
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [desiredRole, setDesiredRole] = useState<StaffRole>('humas');
+  const [signupUnitNote, setSignupUnitNote] = useState('');
+
   const [loading, setLoading] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [errorKind, setErrorKind] = useState<'none' | 'unauthorized-domain' | 'popup-blocked' | 'email-disabled' | 'facebook-disabled'>('none');
+  const [errorKind, setErrorKind] = useState<
+    'none' | 'unauthorized-domain' | 'popup-blocked' | 'email-disabled' | 'facebook-disabled'
+  >('none');
+  const [showDomainHelp, setShowDomainHelp] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [copiedVercelEnv, setCopiedVercelEnv] = useState(false);
   const [infoMsg, setInfoMsg] = useState('');
 
   // Access request form for signed-in verified users without assigned role
   const [reqName, setReqName] = useState('');
+  const [reqRoleChoice, setReqRoleChoice] = useState<StaffRole>('humas');
   const [reqNote, setReqNote] = useState('');
 
   // Brute-force cooldown state
@@ -89,9 +188,21 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   // Live check whether current hostname is in Firebase Auth authorizedDomains
   const [domainAllowed, setDomainAllowed] = useState<boolean | null>(null);
   const [suggestedPreviewUrl, setSuggestedPreviewUrl] = useState<string>(OFFICIAL_APP_URL);
+  const lastAutoCheckRef = useRef<number>(0);
+  const autoSubmittedPendingRef = useRef<boolean>(false);
+
+  const resolvedUserEmail = useMemo(() => {
+    if (!user) return '';
+    return (
+      user.email ||
+      user.providerData?.find((p) => Boolean(p?.email))?.email ||
+      ''
+    ).trim();
+  }, [user]);
 
   useEffect(() => {
     if (!isOpen) return;
+    setSavedProfiles(loadSavedProfiles());
     const syncLock = () => {
       const until = Number(window.localStorage.getItem(LOCKOUT_KEY) || '0');
       const remaining = Math.max(0, Math.ceil((until - Date.now()) / 1000));
@@ -102,6 +213,102 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     return () => window.clearInterval(timer);
   }, [isOpen]);
 
+  // Save authenticated user profile safely to device for Facebook/Gmail-style "Masuk Cepat"
+  useEffect(() => {
+    if (!user || !resolvedUserEmail) return;
+    const providerId = user.providerData?.[0]?.providerId || 'password';
+    const provider: SavedProvider = providerId.includes('google')
+      ? 'google'
+      : providerId.includes('facebook')
+        ? 'facebook'
+        : 'email';
+    const roleLabel = isAuthorizedStaff
+      ? staffRole === 'admin'
+        ? 'Admin Sekolah'
+        : 'Staf HUMAS'
+      : undefined;
+    const updated = saveProfileToDevice({
+      email: resolvedUserEmail.toLowerCase(),
+      name: user.displayName || resolvedUserEmail.split('@')[0] || 'Pengguna Sekolah',
+      photoURL: user.photoURL || undefined,
+      provider,
+      roleLabel,
+      lastUsedAt: Date.now(),
+    });
+    setSavedProfiles(updated);
+  }, [user, resolvedUserEmail, isAuthorizedStaff, staffRole]);
+
+  // Auto-check email verification when user switches back to this tab
+  useEffect(() => {
+    if (!isOpen || !needsVerification) return;
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastAutoCheckRef.current < 4000) return;
+      lastAutoCheckRef.current = now;
+      refreshUserStatus().then((authorized) => {
+        if (authorized) {
+          onSuccess();
+          onClose();
+        }
+      });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [isOpen, needsVerification, refreshUserStatus, onSuccess, onClose]);
+
+  // Auto-submit role request if user selected desired role during registration and just verified email
+  useEffect(() => {
+    if (
+      !isOpen ||
+      !user ||
+      !user.emailVerified ||
+      isAuthorizedStaff ||
+      isAccountDisabled ||
+      myRoleRequest ||
+      autoSubmittedPendingRef.current
+    ) {
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(PENDING_REQUEST_KEY);
+      if (!raw) return;
+      const pending = JSON.parse(raw) as {
+        email?: string;
+        name?: string;
+        requestedNote?: string;
+      };
+      if (
+        pending?.email &&
+        pending.email.toLowerCase() === resolvedUserEmail.toLowerCase()
+      ) {
+        autoSubmittedPendingRef.current = true;
+        window.localStorage.removeItem(PENDING_REQUEST_KEY);
+        submitRoleRequest(
+          pending.name || user.displayName || resolvedUserEmail.split('@')[0] || 'Staf Sekolah',
+          pending.requestedNote || 'Pengajuan akses Staf HUMAS'
+        )
+          .then(() => {
+            setInfoMsg(
+              'Email terverifikasi dan permintaan akses Anda langsung dikirim ke Admin Sekolah.'
+            );
+          })
+          .catch(() => {
+            autoSubmittedPendingRef.current = false;
+          });
+      }
+    } catch {
+      // Ignore parse error
+    }
+  }, [
+    isOpen,
+    user,
+    resolvedUserEmail,
+    isAuthorizedStaff,
+    isAccountDisabled,
+    myRoleRequest,
+    submitRoleRequest,
+  ]);
+
   useEffect(() => {
     if (!isOpen || user || !activeFirebaseConfig.apiKey) return;
     let cancelled = false;
@@ -111,9 +318,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       .then((data: { authorizedDomains?: string[] } | null) => {
         if (cancelled || !data?.authorizedDomains) return;
         const list = data.authorizedDomains;
-        const allowed = list.some(
-          (d) => host === d || host.endsWith(`.${d}`)
-        );
+        const allowed = list.some((d) => host === d || host.endsWith(`.${d}`));
         setDomainAllowed(allowed);
         if (!allowed) {
           let officialHost = '';
@@ -153,7 +358,43 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     }
   }, [user, reqName]);
 
+  const currentHostname =
+    typeof window !== 'undefined' ? window.location.hostname : '';
+
+  const copyHostname = useCallback(async () => {
+    if (!currentHostname) return;
+    await navigator.clipboard.writeText(currentHostname);
+    setCopiedDomain(true);
+    setTimeout(() => setCopiedDomain(false), 2000);
+  }, [currentHostname]);
+
+  const copyVercelEnvTemplate = useCallback(async () => {
+    const snippet = [
+      'VITE_FIREBASE_API_KEY="YOUR_FIREBASE_API_KEY"',
+      'VITE_FIREBASE_AUTH_DOMAIN="YOUR_PROJECT.firebaseapp.com"',
+      'VITE_FIREBASE_PROJECT_ID="YOUR_PROJECT_ID"',
+      'VITE_FIREBASE_STORAGE_BUCKET="YOUR_PROJECT.firebasestorage.app"',
+      'VITE_FIREBASE_MESSAGING_SENDER_ID="YOUR_SENDER_ID"',
+      'VITE_FIREBASE_APP_ID="YOUR_APP_ID"',
+      'VITE_FIREBASE_DATABASE_ID="(default)"',
+    ].join('\n');
+    await navigator.clipboard.writeText(snippet);
+    setCopiedVercelEnv(true);
+    setTimeout(() => setCopiedVercelEnv(false), 2000);
+  }, []);
+
   if (!isOpen) return null;
+
+  const passwordStrength = (() => {
+    if (!password) return { label: '', score: 0, color: 'bg-slate-200 dark:bg-slate-700' };
+    let score = 0;
+    if (password.length >= 6) score++;
+    if (password.length >= 10 || /[A-Z]/.test(password)) score++;
+    if (/[0-9]/.test(password) && /[^A-Za-z0-9]/.test(password)) score++;
+    if (score <= 1) return { label: 'Lemah', score: 1, color: 'bg-rose-500' };
+    if (score === 2) return { label: 'Cukup Kuat', score: 2, color: 'bg-amber-500' };
+    return { label: 'Kuat', score: 3, color: 'bg-emerald-500' };
+  })();
 
   const persistRememberedEmail = (targetEmail: string) => {
     if (rememberEmail && targetEmail.trim()) {
@@ -180,31 +421,6 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setLockSeconds(0);
   };
 
-  const currentHostname =
-    typeof window !== 'undefined' ? window.location.hostname : '';
-
-  const copyHostname = async () => {
-    if (!currentHostname) return;
-    await navigator.clipboard.writeText(currentHostname);
-    setCopiedDomain(true);
-    setTimeout(() => setCopiedDomain(false), 2000);
-  };
-
-  const copyVercelEnvTemplate = async () => {
-    const snippet = [
-      'VITE_FIREBASE_API_KEY="YOUR_FIREBASE_API_KEY"',
-      'VITE_FIREBASE_AUTH_DOMAIN="YOUR_PROJECT.firebaseapp.com"',
-      'VITE_FIREBASE_PROJECT_ID="YOUR_PROJECT_ID"',
-      'VITE_FIREBASE_STORAGE_BUCKET="YOUR_PROJECT.firebasestorage.app"',
-      'VITE_FIREBASE_MESSAGING_SENDER_ID="YOUR_SENDER_ID"',
-      'VITE_FIREBASE_APP_ID="YOUR_APP_ID"',
-      'VITE_FIREBASE_DATABASE_ID="(default)"',
-    ].join('\n');
-    await navigator.clipboard.writeText(snippet);
-    setCopiedVercelEnv(true);
-    setTimeout(() => setCopiedVercelEnv(false), 2000);
-  };
-
   const mapAuthError = (err: unknown, providerHint?: 'google' | 'facebook' | 'email'): string => {
     const msg = err instanceof Error ? err.message : String(err);
     setErrorKind('none');
@@ -217,48 +433,49 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       if (providerHint === 'facebook') {
         setErrorKind('facebook-disabled');
         return isGoogleHostedStarterProject
-          ? 'Login Facebook belum aktif karena aplikasi masih memakai proyek Firebase bawaan AI Studio. Hubungkan proyek Firebase Anda sendiri lalu aktifkan provider Facebook di Firebase Console.'
-          : 'Login Facebook belum diaktifkan di Firebase Console Anda (Authentication → Sign-in method → Facebook).';
+          ? 'Login Facebook belum aktif pada proyek Firebase bawaan AI Studio. Hubungkan proyek Firebase Anda sendiri lalu aktifkan provider Facebook.'
+          : 'Login Facebook belum diaktifkan di Firebase Console (Authentication → Sign-in method → Facebook).';
       }
       setErrorKind('email-disabled');
       return isGoogleHostedStarterProject
-        ? 'Login/daftar dengan Email & Kata Sandi belum aktif pada proyek Firebase bawaan AI Studio. Hubungkan proyek Firebase Anda sendiri (via Vercel Env atau AI Studio) lalu aktifkan provider Email/Password.'
-        : 'Login/daftar dengan Email & Kata Sandi belum diaktifkan di Firebase Console Anda. Aktifkan provider Email/Password di Authentication → Sign-in method.';
+        ? 'Login/daftar Email & Kata Sandi belum aktif pada proyek Firebase bawaan AI Studio. Gunakan "Lanjutkan dengan Google" atau hubungkan proyek Firebase Anda sendiri.'
+        : 'Login/daftar Email & Kata Sandi belum diaktifkan di Firebase Console Anda (Authentication → Sign-in method → Email/Password).';
     }
     if (msg.includes('auth/account-exists-with-different-credential')) {
-      return 'Email pada akun Facebook ini sudah terdaftar menggunakan metode masuk lain (Google atau Email & Sandi). Silakan masuk dengan metode sebelumnya.';
+      return 'Email akun ini sudah terhubung dengan metode masuk lain (misalnya Google atau Email & Sandi). Silakan masuk dengan metode sebelumnya.';
     }
     if (msg.includes('auth/popup-blocked') || msg.includes('auth/cancelled-popup-request')) {
       setErrorKind('popup-blocked');
-      return 'Jendela login pop-up diblokir oleh browser atau frame pratinjau. Klik "Buka di Tab Baru" di bawah atau izinkan pop-up pada browser Anda.';
+      return 'Jendela pop-up login diblokir oleh browser. Klik "Buka Halaman di Tab Baru" atau izinkan pop-up.';
     }
     if (
       msg.includes('auth/invalid-credential') ||
       msg.includes('auth/wrong-password') ||
       msg.includes('auth/invalid-email')
     ) {
-      return 'Email atau kata sandi belum cocok. Periksa kembali penulisan atau gunakan "Lupa kata sandi?".';
+      return 'Email atau kata sandi belum sesuai. Periksa kembali atau klik "Lupa kata sandi?".';
     }
     if (msg.includes('auth/user-not-found')) {
-      return 'Email tersebut belum terdaftar. Silakan masuk dengan Google/Facebook atau pilih tab "Daftar Akun Email".';
+      return 'Akun email ini belum terdaftar. Klik "Buat Akun Baru" di bawah untuk mendaftar.';
     }
     if (msg.includes('auth/email-already-in-use')) {
-      return 'Email ini sudah memiliki akun. Silakan masuk menggunakan Google, Facebook, atau Email & Sandi.';
+      return 'Email ini sudah terdaftar. Silakan langsung masuk dengan kata sandi atau Google.';
     }
     if (msg.includes('auth/weak-password')) {
-      return 'Kata sandi minimal harus 6 karakter agar aman.';
+      return 'Kata sandi minimal harus 6 karakter.';
     }
     if (msg.includes('auth/too-many-requests')) {
-      return 'Terlalu banyak percobaan login berturut-turut. Mohon tunggu sebentar lalu coba lagi.';
+      return 'Terlalu banyak percobaan login. Tunggu sebentar lalu coba lagi.';
     }
     if (msg.includes('auth/popup-closed-by-user')) {
-      return 'Jendela login ditutup sebelum selesai.';
+      return 'Jendela masuk ditutup sebelum selesai.';
     }
     return `Terjadi kendala saat masuk: ${msg}`;
   };
 
   const switchMode = (mode: 'login' | 'register' | 'reset') => {
     setAuthMode(mode);
+    setSelectedQuickProfile(null);
     setErrorMsg('');
     setErrorKind('none');
     setInfoMsg('');
@@ -267,13 +484,14 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (lockSeconds > 0) return;
+    const targetEmail = selectedQuickProfile ? selectedQuickProfile.email : email;
     setErrorMsg('');
     setErrorKind('none');
     setInfoMsg('');
     setLoading(true);
     try {
-      persistRememberedEmail(email);
-      const authorized = await loginWithEmail(email, password);
+      persistRememberedEmail(targetEmail);
+      const authorized = await loginWithEmail(targetEmail, password);
       resetFailedAttempts();
       if (authorized) {
         onSuccess();
@@ -298,10 +516,26 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     }
     setLoading(true);
     try {
-      persistRememberedEmail(email);
-      await registerWithEmail(name, email, password);
+      const cleanEmail = email.trim().toLowerCase();
+      const cleanName = name.trim();
+      const rolePrefix = desiredRole === 'admin' ? 'Pengajuan Role Admin Sekolah' : 'Pengajuan Role Staf HUMAS';
+      const combinedNote = signupUnitNote.trim()
+        ? `${rolePrefix} — ${signupUnitNote.trim()}`
+        : rolePrefix;
+
+      window.localStorage.setItem(
+        PENDING_REQUEST_KEY,
+        JSON.stringify({
+          email: cleanEmail,
+          name: cleanName,
+          requestedNote: combinedNote,
+        })
+      );
+
+      persistRememberedEmail(cleanEmail);
+      await registerWithEmail(cleanName, cleanEmail, password);
       setInfoMsg(
-        'Akun berhasil didaftarkan. Cek kotak masuk email Anda untuk klik tautan verifikasi.'
+        'Akun berhasil dibuat! Klik tautan verifikasi yang baru dikirim ke kotak masuk email Anda.'
       );
     } catch (err) {
       setErrorMsg(mapAuthError(err, 'email'));
@@ -319,7 +553,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     try {
       await requestPasswordReset(email);
       setInfoMsg(
-        'Tautan atur ulang kata sandi sudah dikirim ke email Anda. Periksa kotak masuk atau folder spam.'
+        'Tautan atur ulang kata sandi telah dikirim ke email Anda. Periksa kotak masuk atau folder spam.'
       );
     } catch (err) {
       setErrorMsg(mapAuthError(err, 'email'));
@@ -328,13 +562,13 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     }
   };
 
-  const handleGoogleLogin = async () => {
+  const handleGoogleLogin = async (loginHint?: string) => {
     setErrorMsg('');
     setErrorKind('none');
     setInfoMsg('');
     setLoading(true);
     try {
-      const authorized = await loginWithGoogle();
+      const authorized = await loginWithGoogle(loginHint);
       resetFailedAttempts();
       if (authorized) {
         onSuccess();
@@ -363,6 +597,30 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       setErrorMsg(mapAuthError(err, 'facebook'));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleQuickProfileClick = (profile: SavedAccountProfile) => {
+    setErrorMsg('');
+    setErrorKind('none');
+    setInfoMsg('');
+    if (profile.provider === 'google') {
+      handleGoogleLogin(profile.email);
+    } else if (profile.provider === 'facebook') {
+      handleFacebookLogin();
+    } else {
+      setEmail(profile.email);
+      setPassword('');
+      setSelectedQuickProfile(profile);
+    }
+  };
+
+  const handleForgetProfile = (e: React.MouseEvent, targetEmail: string) => {
+    e.stopPropagation();
+    const updated = removeProfileFromDevice(targetEmail);
+    setSavedProfiles(updated);
+    if (selectedQuickProfile?.email.toLowerCase() === targetEmail.toLowerCase()) {
+      setSelectedQuickProfile(null);
     }
   };
 
@@ -405,12 +663,17 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setInfoMsg('');
     setLoading(true);
     try {
-      await submitRoleRequest(reqName || user?.email?.split('@')[0] || 'Staf Sekolah', reqNote);
+      const rolePrefix = reqRoleChoice === 'admin' ? 'Pengajuan Role Admin Sekolah' : 'Pengajuan Role Staf HUMAS';
+      const fullNote = reqNote.trim() ? `${rolePrefix} — ${reqNote.trim()}` : rolePrefix;
+      await submitRoleRequest(
+        reqName || resolvedUserEmail.split('@')[0] || 'Staf Sekolah',
+        fullNote
+      );
       setInfoMsg(
-        'Permintaan akses berhasil dikirim ke Admin Sekolah. Anda dapat masuk segera setelah Admin menyetujui role Anda.'
+        'Pengajuan role berhasil dikirim ke Admin Sekolah. Anda akan langsung dapat masuk setelah disetujui.'
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim permintaan akses.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim pengajuan akses.');
     } finally {
       setLoading(false);
     }
@@ -423,6 +686,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     try {
       await logout();
       setPassword('');
+      setSelectedQuickProfile(null);
+      autoSubmittedPendingRef.current = false;
     } finally {
       setLoggingOut(false);
     }
@@ -436,112 +701,107 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       ? 'Menunggu Verifikasi Email'
       : isAccountDisabled
         ? 'Akun Dinonaktifkan'
-        : 'Belum Memiliki Role Staf';
+        : 'Menunggu Penetapan Role oleh Admin';
+
+  const showQuickSwitcher =
+    !user &&
+    authMode === 'login' &&
+    !useOtherAccount &&
+    !selectedQuickProfile &&
+    savedProfiles.length > 0;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Portal Masuk Admin dan Staf HUMAS"
+      aria-label="Portal Masuk HumasLoka"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-2xl max-h-[92vh] overflow-y-auto"
+        className={`w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl max-h-[92vh] overflow-y-auto ${
+          user ? 'max-w-lg p-6 sm:p-8' : 'max-w-4xl overflow-hidden'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Header */}
-        <div className="flex items-start justify-between gap-4 mb-6">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-900/60 flex items-center justify-center text-[#0284C7] dark:text-sky-400 shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-display text-lg font-bold text-[#0F172A] dark:text-white leading-snug">
-                {user
-                  ? 'Status Akun Staf Sekolah'
-                  : authMode === 'register'
-                    ? 'Daftar Akun Staf Baru'
-                    : authMode === 'reset'
-                      ? 'Atur Ulang Kata Sandi'
-                      : 'Masuk Portal Staf HumasLoka'}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                {user
-                  ? 'Kelola sesi masuk dan verifikasi hak akses Admin atau HUMAS Anda.'
-                  : authMode === 'register'
-                    ? 'Buat akun terlebih dahulu, lalu ajukan akses ke Admin Sekolah.'
-                    : authMode === 'reset'
-                      ? 'Masukkan email sekolah Anda untuk menerima tautan sandi baru.'
-                      : 'Khusus Admin Sekolah dan Tim HUMAS pengelola kemitraan.'}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup dialog login"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
         {user ? (
-          <div className="space-y-4">
-            {/* Clean Authenticated Summary */}
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-1.5">
-              <p className="text-sm font-bold text-[#0F172A] dark:text-white">
-                {user.displayName || user.email?.split('@')[0] || 'Pengguna Sekolah'}
-              </p>
-              <p className="text-xs text-slate-600 dark:text-slate-300">{user.email}</p>
-              <p className="text-xs font-semibold text-[#0284C7] dark:text-sky-400 pt-1">
-                Status: {statusText}
-              </p>
-              <details className="pt-1">
-                <summary className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer select-none">
-                  Tampilkan ID Akun (UID)
-                </summary>
-                <p className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 break-all select-all">
-                  {user.uid}
-                </p>
-              </details>
+          /* SIGNED-IN ACCOUNT & VERIFICATION / ROLE REQUEST VIEW */
+          <div className="space-y-5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                {user.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt={user.displayName || 'Foto Profil'}
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-12 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                  />
+                ) : (
+                  <div className="w-12 h-12 rounded-full bg-[#0284C7] text-white font-display font-bold text-base flex items-center justify-center shrink-0">
+                    {getInitials(user.displayName || '', resolvedUserEmail)}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <h2 className="font-display text-lg font-bold text-[#0F172A] dark:text-white leading-snug truncate">
+                    {user.displayName || resolvedUserEmail.split('@')[0] || 'Pengguna Sekolah'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {resolvedUserEmail || 'Akun tanpa email'}
+                  </p>
+                  <p className="text-xs font-semibold text-[#0284C7] dark:text-sky-400 mt-0.5">
+                    {statusText}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Tutup dialog login"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            {needsVerification && !(user.email || user.providerData?.find((p) => Boolean(p?.email))?.email) && (
+            {needsVerification && !resolvedUserEmail && (
               <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-300 space-y-1.5">
-                <p className="font-semibold">Akun Tidak Memiliki Alamat Email</p>
+                <p className="font-semibold">Akun Tidak Membagikan Alamat Email</p>
                 <p className="leading-relaxed">
-                  Akun Facebook Anda tidak membagikan alamat email. Silakan keluar lalu masuk menggunakan Google Sekolah atau daftar dengan Email &amp; Kata Sandi.
+                  Akun Facebook ini tidak membagikan alamat email. Silakan keluar lalu masuk menggunakan Google Sekolah atau Email &amp; Kata Sandi.
                 </p>
               </div>
             )}
 
-            {needsVerification && Boolean(user.email || user.providerData?.find((p) => Boolean(p?.email))?.email) && (
-              <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 space-y-3">
-                <p className="font-semibold">Langkah Berikutnya: Verifikasi Email Anda</p>
-                <p className="leading-relaxed">
-                  Klik tautan konfirmasi yang dikirim ke email Anda, atau jika Anda memakai akun Google sekolah, keluar lalu klik <strong>Masuk dengan Google</strong> agar terverifikasi otomatis.
-                </p>
+            {needsVerification && Boolean(resolvedUserEmail) && (
+              <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <Mail className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+                  <div>
+                    <p className="font-semibold">Verifikasi Alamat Email Anda</p>
+                    <p className="leading-relaxed mt-1">
+                      Kami mengirim tautan konfirmasi ke <strong>{resolvedUserEmail}</strong>. Klik tautan di email Anda — halaman ini akan otomatis terbuka saat Anda kembali.
+                    </p>
+                  </div>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={handleResendVerification}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800 cursor-pointer disabled:opacity-60"
+                    onClick={handleRefreshStatus}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F172A] dark:bg-[#0284C7] text-white font-semibold hover:opacity-90 cursor-pointer disabled:opacity-60"
                   >
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>Kirim Ulang Email</span>
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Saya Sudah Verifikasi</span>
                   </button>
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={handleRefreshStatus}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400 dark:border-amber-700 font-semibold hover:bg-amber-100/60 dark:hover:bg-amber-900/40 cursor-pointer disabled:opacity-60"
+                    onClick={handleResendVerification}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-400 dark:border-amber-700 font-semibold hover:bg-amber-100/60 dark:hover:bg-amber-900/40 cursor-pointer disabled:opacity-60"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Saya Sudah Verifikasi</span>
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>Kirim Ulang Tautan</span>
                   </button>
                 </div>
               </div>
@@ -551,50 +811,91 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-300 space-y-1.5">
                 <p className="font-semibold">Akses Akun Dinonaktifkan</p>
                 <p className="leading-relaxed">
-                  Admin Sekolah sedang menonaktifkan akses akun Anda. Silakan hubungi Admin Utama sekolah untuk mengaktifkannya kembali.
+                  Admin Sekolah sedang menonaktifkan akun Anda. Hubungi Admin Utama sekolah untuk mengaktifkannya kembali.
                 </p>
               </div>
             )}
 
             {user.emailVerified && !isAuthorizedStaff && !isAccountDisabled && (
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-3">
-                <div>
-                  <p className="text-xs font-semibold text-[#0F172A] dark:text-white">
-                    Akun Belum Memiliki Role Admin / HUMAS
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                    Untuk akses otomatis Admin Utama pertama kali, gunakan akun Google{' '}
-                    <span className="font-mono font-semibold text-[#0F172A] dark:text-slate-200">
-                      {PRIMARY_ADMIN_EMAIL}
-                    </span>
-                    . Jika Anda masuk dengan email staf lain, kirim permintaan akses di bawah agar disetujui Admin Sekolah.
-                  </p>
-                </div>
-
+              <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-4">
                 {myRoleRequest ? (
-                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs space-y-1.5">
-                    <p className="font-semibold text-[#0F172A] dark:text-white">
-                      Status Pengajuan: {myRoleRequest.status}
-                    </p>
-                    <p className="text-slate-500 dark:text-slate-400">
-                      {myRoleRequest.status === 'Menunggu'
-                        ? 'Menunggu persetujuan Admin Sekolah.'
-                        : myRoleRequest.status === 'Ditolak'
-                          ? 'Permintaan sebelumnya ditolak oleh Admin.'
-                          : 'Disetujui — klik Periksa Ulang Status di bawah.'}
-                    </p>
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-bold text-[#0F172A] dark:text-white">
+                          Permintaan Akses Terkirim
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                          {myRoleRequest.status === 'Menunggu'
+                            ? 'Admin Sekolah sedang meninjau akun Anda. Begitu disetujui, Anda dapat langsung masuk ke workspace.'
+                            : myRoleRequest.status === 'Ditolak'
+                              ? 'Permintaan sebelumnya ditolak oleh Admin Sekolah.'
+                              : 'Permintaan Anda sudah disetujui! Klik Periksa Status di bawah.'}
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-[#0284C7] dark:text-sky-400 shrink-0">
+                        {myRoleRequest.status}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       disabled={loading}
                       onClick={handleRefreshStatus}
-                      className="inline-flex items-center gap-1.5 text-[#0284C7] font-semibold hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0284C7] text-white text-xs font-semibold hover:bg-[#0369A1] cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Periksa Ulang Status</span>
+                      <span>Periksa Status Terbaru</span>
                     </button>
                   </div>
                 ) : (
-                  <form onSubmit={handleRequestAccess} className="space-y-3 pt-1">
+                  <form onSubmit={handleRequestAccess} className="space-y-3.5">
+                    <div>
+                      <p className="text-sm font-bold text-[#0F172A] dark:text-white">
+                        Ajukan Role Akses ke Admin
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                        Akun Anda belum memiliki role. Pilih role yang dibutuhkan agar Admin Sekolah dapat menyetujuinya dalam 1 klik.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setReqRoleChoice('humas')}
+                        className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                          reqRoleChoice === 'humas'
+                            ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-950/40'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A] dark:text-white">
+                          <UserCheck className="w-3.5 h-3.5 text-[#0284C7]" />
+                          <span>Staf HUMAS</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          Kelola MoU &amp; publikasi
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setReqRoleChoice('admin')}
+                        className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                          reqRoleChoice === 'admin'
+                            ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-950/40'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A] dark:text-white">
+                          <Shield className="w-3.5 h-3.5 text-[#0284C7]" />
+                          <span>Admin Sekolah</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          Kelola user &amp; sistem
+                        </p>
+                      </button>
+                    </div>
+
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                         Nama Lengkap
@@ -612,26 +913,26 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        Jabatan / Tugas di Sekolah
+                        Jabatan / Keterangan Singkat
                       </label>
                       <input
                         type="text"
                         required
                         minLength={2}
-                        maxLength={300}
+                        maxLength={250}
                         value={reqNote}
                         onChange={(e) => setReqNote(e.target.value)}
-                        placeholder="Contoh: Staf HUMAS & Kemitraan DUDI"
+                        placeholder="Contoh: Koordinator Kemitraan DUDI"
                         className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                       />
                     </div>
                     <button
                       type="submit"
                       disabled={loading}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-[#0284C7] text-white text-xs font-semibold hover:bg-[#0369A1] cursor-pointer disabled:opacity-60"
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold hover:bg-[#0369A1] cursor-pointer disabled:opacity-60"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      <span>{loading ? 'Mengirim Pengajuan...' : 'Ajukan Akses Staf'}</span>
+                      <span>{loading ? 'Mengirim Pengajuan...' : 'Kirim Permintaan Role'}</span>
                     </button>
                   </form>
                 )}
@@ -642,32 +943,32 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2.5">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>
-                  Akun aktif sebagai{' '}
-                  <strong>{staffRole === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'}</strong>. Anda siap mengelola data kemitraan.
+                  Akses aktif sebagai{' '}
+                  <strong>{staffRole === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'}</strong>. Siap mengelola data kemitraan.
                 </span>
               </div>
             )}
 
             {errorMsg && (
-              <div className="flex items-start gap-2 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300">
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{errorMsg}</span>
               </div>
             )}
             {infoMsg && (
-              <div className="flex items-start gap-2 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/50 text-xs text-emerald-700 dark:text-emerald-300">
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/50 text-xs text-emerald-700 dark:text-emerald-300">
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{infoMsg}</span>
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={loggingOut || loading}
                   onClick={handleLogout}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer disabled:opacity-60"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>{loggingOut ? 'Sedang Keluar...' : 'Keluar Akun'}</span>
@@ -681,9 +982,9 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                       await handleLogout();
                       await handleGoogleLogin();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
                   >
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#0284C7]" />
+                    <GoogleIcon className="w-3.5 h-3.5" />
                     <span>Ganti Akun Google</span>
                   </button>
                 )}
@@ -696,516 +997,732 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                     onSuccess();
                     onClose();
                   }}
-                  className="px-4 py-2.5 rounded-lg bg-[#0284C7] text-white text-xs font-semibold hover:bg-[#0369A1] cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] text-white text-xs font-semibold hover:opacity-95 cursor-pointer"
                 >
-                  {staffRole === 'admin' ? 'Masuk ke Panel Admin' : 'Masuk ke Panel HUMAS'}
+                  {staffRole === 'admin' ? 'Buka Panel Admin' : 'Buka Panel HUMAS'}
                 </button>
               )}
             </div>
           </div>
         ) : (
-          <div className="space-y-5">
-            {/* Quick Auth Mode Tabs */}
-            {authMode !== 'reset' && (
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
-                <button
-                  type="button"
-                  onClick={() => switchMode('login')}
-                  className={`py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                    authMode === 'login'
-                      ? 'bg-white dark:bg-slate-900 text-[#0F172A] dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
-                  }`}
-                >
-                  Masuk Akun
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchMode('register')}
-                  className={`py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                    authMode === 'register'
-                      ? 'bg-white dark:bg-slate-900 text-[#0F172A] dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
-                  }`}
-                >
-                  Buat Akun Email
-                </button>
-              </div>
-            )}
-
-            {domainAllowed === false && currentHostname && errorKind !== 'unauthorized-domain' && (
-              <details className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200">
-                <summary className="px-3.5 py-2.5 font-semibold cursor-pointer select-none flex items-center justify-between gap-2">
-                  <span>
-                    Info Domain ({currentHostname}): Panduan Hubungkan Firebase Sendiri
+          /* MODERN SPLIT-PANEL LOGIN & SIGNUP (FACEBOOK / MODERN EMAIL APP STYLE) */
+          <div className="grid grid-cols-1 md:grid-cols-12">
+            {/* Left Institutional Brand Showcase */}
+            <div className="hidden md:flex md:col-span-5 flex-col justify-between bg-[#0F172A] text-white p-8 relative overflow-hidden">
+              <div className="relative z-10 space-y-6">
+                <div>
+                  <span className="font-display text-2xl font-extrabold tracking-tight text-white">
+                    HumasLoka
                   </span>
-                </summary>
-                <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-amber-200/70 dark:border-amber-900/50">
-                  <p className="text-[11px] leading-relaxed">
-                    {isGoogleHostedStarterProject
-                      ? `Proyek bawaan AI Studio belum mengizinkan login Google/Facebook di domain luar (${currentHostname}) dan belum mengaktifkan Email/Password. Hubungkan proyek Firebase Anda sendiri lewat Environment Variables Vercel (VITE_FIREBASE_*), aktifkan Email/Password, Google, & Facebook di Firebase Console, lalu tambahkan "${currentHostname}" ke Authorized domains.`
-                      : `Untuk memakai login Google/Facebook di ${currentHostname}, tambahkan "${currentHostname}" ke Firebase Console → Authentication → Settings → Authorized domains.`}
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={copyHostname}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold cursor-pointer"
-                    >
-                      {copiedDomain ? (
-                        <Check className="w-3 h-3 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3 h-3" />
-                      )}
-                      <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={copyVercelEnvTemplate}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold cursor-pointer"
-                    >
-                      {copiedVercelEnv ? (
-                        <Check className="w-3 h-3 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3 h-3" />
-                      )}
-                      <span>{copiedVercelEnv ? 'Env Vercel Disalin' : 'Salin Env Vercel'}</span>
-                    </button>
-                    <a
-                      href={
-                        !isGoogleHostedStarterProject && activeFirebaseConfig.projectId
-                          ? `https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`
-                          : 'https://console.firebase.google.com/'
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-700 text-white text-[11px] font-semibold hover:bg-amber-800"
-                    >
-                      <span>Buka Firebase Console</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                    {suggestedPreviewUrl && !suggestedPreviewUrl.includes(currentHostname) && (
-                      <a
-                        href={suggestedPreviewUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
-                      >
-                        <span>Pratinjau AI Studio</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                  </div>
-                </div>
-              </details>
-            )}
-
-            {authMode === 'login' && (
-              <>
-                {/* Social Logins: Google & Facebook */}
-                <div className="space-y-2.5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={handleGoogleLogin}
-                      className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 text-white text-xs font-semibold transition-opacity cursor-pointer disabled:opacity-60"
-                    >
-                      <ShieldCheck className="w-4 h-4 text-sky-300 dark:text-white shrink-0" />
-                      <span>Masuk Google</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={handleFacebookLogin}
-                      className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#1877F2] hover:opacity-95 text-white text-xs font-semibold transition-opacity cursor-pointer disabled:opacity-60"
-                    >
-                      <span className="font-display font-extrabold text-sm leading-none">f</span>
-                      <span>Masuk Facebook</span>
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Admin Utama (<span className="font-mono">{PRIMARY_ADMIN_EMAIL}</span>) dan user terdaftar dapat langsung masuk dengan Google, Facebook, atau Email &amp; Sandi.
+                  <p className="text-sm text-slate-300 mt-2 leading-relaxed">
+                    Portal kolaborasi &amp; transparansi kemitraan sekolah yang menghubungkan Tim HUMAS, Admin, dan mitra industri.
                   </p>
                 </div>
 
-                <>
-                  <div className="relative flex items-center py-0.5">
-                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-                    <span className="shrink mx-3 text-xs text-slate-400">
-                      atau masuk dengan Email &amp; Sandi
-                    </span>
-                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-                  </div>
-
-                <form onSubmit={handleEmailSubmit} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="admin-email"
-                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                    >
-                      Alamat Email Sekolah
-                    </label>
-                    <input
-                      id="admin-email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="contoh: humas@sekolah.sch.id"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-[#0F172A] dark:text-white focus:outline-none focus:border-[#0284C7]"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label
-                        htmlFor="admin-password"
-                        className="text-xs font-semibold text-slate-700 dark:text-slate-300"
-                      >
-                        Kata Sandi
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => switchMode('reset')}
-                        className="text-xs font-medium text-[#0284C7] dark:text-sky-400 hover:underline cursor-pointer"
-                      >
-                        Lupa kata sandi?
-                      </button>
+                <div className="space-y-4 pt-4 border-t border-slate-800">
+                  <div className="flex items-start gap-3">
+                    <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-400/20 flex items-center justify-center text-sky-400 shrink-0">
+                      <ShieldCheck className="w-4 h-4" />
                     </div>
-                    <div className="relative">
-                      <input
-                        id="admin-password"
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        autoComplete="current-password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Masukkan kata sandi dari Admin"
-                        className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-[#0F172A] dark:text-white focus:outline-none focus:border-[#0284C7]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                      >
-                        {showPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
+                    <div>
+                      <p className="text-xs font-semibold text-white">Masuk Cepat &amp; Aman</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                        Gunakan akun tersimpan, Google, Facebook, atau Email &amp; Sandi yang dibuat Admin.
+                      </p>
                     </div>
                   </div>
 
-                  <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={rememberEmail}
-                      onChange={(e) => setRememberEmail(e.target.checked)}
-                      className="rounded border-slate-300 text-[#0284C7] focus:ring-[#0284C7]"
-                    />
-                    <span>Ingat alamat email saya di perangkat ini</span>
-                  </label>
+                  <div className="flex items-start gap-3">
+                    <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-400/20 flex items-center justify-center text-sky-400 shrink-0">
+                      <UserCheck className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-white">Role Otomatis Aktif</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                        Akun yang sudah didaftarkan Admin langsung memperoleh akses HUMAS atau Admin Sekolah.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
 
-                  {lockSeconds > 0 && (
-                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
-                      Terlalu banyak percobaan gagal. Silakan tunggu {lockSeconds} detik sebelum mencoba lagi.
+              <div className="relative z-10 pt-6 border-t border-slate-800 text-[11px] text-slate-400 space-y-1">
+                <p>Admin Utama Terdaftar</p>
+                <p className="font-mono text-slate-200 truncate">{PRIMARY_ADMIN_EMAIL}</p>
+              </div>
+            </div>
+
+            {/* Right Clean Login / Account Creation Card */}
+            <div className="md:col-span-7 p-6 sm:p-8 flex flex-col justify-between bg-white dark:bg-slate-900">
+              <div>
+                <div className="flex items-start justify-between gap-4 mb-6">
+                  <div>
+                    <h2 className="font-display text-xl font-bold text-[#0F172A] dark:text-white leading-snug">
+                      {selectedQuickProfile
+                        ? `Halo kembali, ${selectedQuickProfile.name.split(' ')[0]}`
+                        : showQuickSwitcher
+                          ? 'Pilih Akun untuk Masuk'
+                          : authMode === 'register'
+                            ? 'Buat Akun Baru'
+                            : authMode === 'reset'
+                              ? 'Atur Ulang Kata Sandi'
+                              : 'Masuk ke HumasLoka'}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      {selectedQuickProfile
+                        ? 'Masukkan kata sandi akun Anda untuk melanjutkan.'
+                        : showQuickSwitcher
+                          ? 'Klik kartu akun tersimpan untuk masuk dalam 1 sentuhan.'
+                          : authMode === 'register'
+                            ? 'Daftar cepat dengan email lalu pilih peran yang diajukan.'
+                            : authMode === 'reset'
+                              ? 'Kami akan mengirimkan tautan pemulihan ke email Anda.'
+                              : 'Masuk dengan Email & Kata Sandi, Google, atau Facebook.'}
                     </p>
-                  )}
+                  </div>
 
                   <button
-                    type="submit"
-                    disabled={loading || lockSeconds > 0}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold transition-opacity cursor-pointer"
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Tutup dialog login"
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
                   >
-                    <Lock className="w-4 h-4" />
-                    <span>{loading ? 'Sedang Memeriksa...' : 'Masuk ke Workspace'}</span>
+                    <X className="w-5 h-5" />
                   </button>
-                </form>
+                </div>
 
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-center">
+                {/* MODE 1: FACEBOOK / GMAIL STYLE SAVED ACCOUNT PICKER */}
+                {showQuickSwitcher && (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {savedProfiles.map((profile) => (
+                        <div
+                          key={profile.email}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => handleQuickProfileClick(profile)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              handleQuickProfileClick(profile);
+                            }
+                          }}
+                          className="group relative rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 hover:border-[#0284C7] hover:bg-sky-50/40 dark:hover:bg-sky-950/20 p-3.5 text-left transition-colors cursor-pointer"
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => handleForgetProfile(e, profile.email)}
+                            aria-label={`Hapus ${profile.email} dari perangkat ini`}
+                            className="absolute top-2 right-2 p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-white dark:hover:bg-slate-800 opacity-70 group-hover:opacity-100 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+
+                          <div className="flex items-center gap-3 pr-5">
+                            {profile.photoURL ? (
+                              <img
+                                src={profile.photoURL}
+                                alt={profile.name}
+                                referrerPolicy="no-referrer"
+                                className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-full bg-[#0F172A] dark:bg-[#0284C7] text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
+                                {getInitials(profile.name, profile.email)}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[#0F172A] dark:text-white truncate">
+                                {profile.name}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {profile.email}
+                              </p>
+                              <p className="text-[11px] font-medium text-[#0284C7] dark:text-sky-400 mt-0.5">
+                                {profile.provider === 'google'
+                                  ? 'Google'
+                                  : profile.provider === 'facebook'
+                                    ? 'Facebook'
+                                    : 'Email & Sandi'}
+                                {profile.roleLabel ? ` · ${profile.roleLabel}` : ''}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setUseOtherAccount(true)}
+                        className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Masuk dengan Akun Lain
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUseOtherAccount(true);
+                          switchMode('register');
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Buat Akun Baru</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* MODE 2: GMAIL-STYLE PASSWORD STEP FOR SAVED EMAIL ACCOUNT */}
+                {selectedQuickProfile && authMode === 'login' && (
+                  <form onSubmit={handleEmailSubmit} className="space-y-4">
+                    <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-full bg-[#0F172A] dark:bg-[#0284C7] text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
+                          {getInitials(selectedQuickProfile.name, selectedQuickProfile.email)}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#0F172A] dark:text-white truncate">
+                            {selectedQuickProfile.name}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            {selectedQuickProfile.email}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedQuickProfile(null);
+                          setUseOtherAccount(true);
+                        }}
+                        className="text-xs font-semibold text-[#0284C7] hover:underline shrink-0 cursor-pointer"
+                      >
+                        Ganti akun
+                      </button>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label
+                          htmlFor="quick-password"
+                          className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                          Kata Sandi
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => switchMode('reset')}
+                          className="text-xs font-medium text-[#0284C7] dark:text-sky-400 hover:underline cursor-pointer"
+                        >
+                          Lupa kata sandi?
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <input
+                          id="quick-password"
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          autoFocus
+                          autoComplete="current-password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Masukkan kata sandi Anda"
+                          className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-[#0F172A] dark:text-white focus:outline-none focus:border-[#0284C7]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={loading || lockSeconds > 0}
+                      className="w-full py-2.5 px-4 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+                    >
+                      {loading ? 'Memeriksa Akun...' : 'Masuk'}
+                    </button>
+                  </form>
+                )}
+
+                {/* MODE 3: CLEAN FACEBOOK / MODERN EMAIL LOGIN FORM */}
+                {!showQuickSwitcher && !selectedQuickProfile && authMode === 'login' && (
+                  <div className="space-y-4">
+                    {savedProfiles.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setUseOtherAccount(false)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0284C7] hover:underline cursor-pointer"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Pilih dari akun tersimpan</span>
+                      </button>
+                    )}
+
+                    <form onSubmit={handleEmailSubmit} className="space-y-3.5">
+                      <div>
+                        <label
+                          htmlFor="admin-email"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                        >
+                          Email
+                        </label>
+                        <input
+                          id="admin-email"
+                          type="email"
+                          required
+                          autoComplete="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="nama@sekolah.sch.id"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-[#0F172A] dark:text-white focus:outline-none focus:border-[#0284C7]"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label
+                            htmlFor="admin-password"
+                            className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                          >
+                            Kata Sandi
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => switchMode('reset')}
+                            className="text-xs font-medium text-[#0284C7] dark:text-sky-400 hover:underline cursor-pointer"
+                          >
+                            Lupa kata sandi?
+                          </button>
+                        </div>
+                        <div className="relative">
+                          <input
+                            id="admin-password"
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            autoComplete="current-password"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Masukkan kata sandi"
+                            className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-[#0F172A] dark:text-white focus:outline-none focus:border-[#0284C7]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={rememberEmail}
+                          onChange={(e) => setRememberEmail(e.target.checked)}
+                          className="rounded border-slate-300 text-[#0284C7] focus:ring-[#0284C7]"
+                        />
+                        <span>Ingat email di perangkat ini</span>
+                      </label>
+
+                      {lockSeconds > 0 && (
+                        <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                          Terlalu banyak percobaan gagal. Tunggu {lockSeconds} detik sebelum mencoba lagi.
+                        </p>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={loading || lockSeconds > 0}
+                        className="w-full py-2.5 px-4 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold transition-opacity cursor-pointer"
+                      >
+                        {loading ? 'Sedang Masuk...' : 'Masuk'}
+                      </button>
+                    </form>
+
+                    <div className="relative flex items-center py-0.5">
+                      <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                      <span className="shrink mx-3 text-[11px] text-slate-400">atau</span>
+                      <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleGoogleLogin()}
+                        className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-[#0F172A] dark:text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <GoogleIcon className="w-4 h-4 shrink-0" />
+                        <span>Lanjutkan Google</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleFacebookLogin}
+                        className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <FacebookIcon className="w-4 h-4 shrink-0" />
+                        <span>Lanjutkan Facebook</span>
+                      </button>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-center">
                       <button
                         type="button"
                         onClick={() => switchMode('register')}
-                        className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0284C7] dark:hover:text-sky-400 cursor-pointer"
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer"
                       >
-                        Belum punya akun?{' '}
-                        <span className="font-semibold text-[#0284C7] dark:text-sky-400 underline underline-offset-4">
-                          Daftar &amp; Ajukan Akses Staf
-                        </span>
+                        <UserPlus className="w-4 h-4" />
+                        <span>Buat Akun Baru</span>
                       </button>
                     </div>
-                  </>
-              </>
-            )}
-
-            {authMode === 'register' && (
-              <div className="space-y-4">
-                <button
-                  type="button"
-                  onClick={() => switchMode('login')}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0284C7] cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Kembali ke Halaman Masuk</span>
-                </button>
-
-                <form onSubmit={handleRegisterSubmit} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Nama Lengkap Staf
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      maxLength={100}
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Nama lengkap sesuai SK tugas"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                    />
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Email Sekolah
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="staf@guru.sma.belajar.id"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Buat Kata Sandi (minimal 6 karakter)
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        minLength={6}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Minimal 6 karakter"
-                        className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                      >
-                        {showPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
+                )}
+
+                {/* MODE 4: MODERN SIGNUP ("BUAT AKUN BARU") WITH ROLE SELECTION */}
+                {authMode === 'register' && (
+                  <div className="space-y-4">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0284C7] cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Sudah punya akun? Masuk</span>
+                    </button>
+
+                    <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Nama Lengkap
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            minLength={2}
+                            maxLength={100}
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            placeholder="Nama lengkap Anda"
+                            className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Alamat Email
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="nama@sekolah.sch.id"
+                            className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            Kata Sandi Baru
+                          </label>
+                          {passwordStrength.label && (
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              Kekuatan: {passwordStrength.label}
+                            </span>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Minimal 6 karakter"
+                            className="w-full pl-3.5 pr-10 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                        {password.length > 0 && (
+                          <div className="grid grid-cols-3 gap-1 mt-1.5">
+                            {[1, 2, 3].map((step) => (
+                              <div
+                                key={step}
+                                className={`h-1 rounded-full ${
+                                  passwordStrength.score >= step
+                                    ? passwordStrength.color
+                                    : 'bg-slate-200 dark:bg-slate-800'
+                                }`}
+                              />
+                            ))}
+                          </div>
                         )}
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Peran yang Diajukan
+                        </label>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setDesiredRole('humas')}
+                            className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                              desiredRole === 'humas'
+                                ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-950/40'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950'
+                            }`}
+                          >
+                            <p className="text-xs font-bold text-[#0F172A] dark:text-white">
+                              Staf HUMAS
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              Kelola MoU &amp; dokumentasi
+                            </p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDesiredRole('admin')}
+                            className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                              desiredRole === 'admin'
+                                ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-950/40'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950'
+                            }`}
+                          >
+                            <p className="text-xs font-bold text-[#0F172A] dark:text-white">
+                              Admin Sekolah
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              Kelola tim &amp; pengaturan
+                            </p>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Jabatan / Catatan (Opsional)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={150}
+                          value={signupUnitNote}
+                          onChange={(e) => setSignupUnitNote(e.target.value)}
+                          placeholder="Contoh: Guru Pendamping Prakerin"
+                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        <span>{loading ? 'Mendaftarkan Akun...' : 'Daftar Sekarang'}</span>
                       </button>
+                    </form>
+                  </div>
+                )}
+
+                {/* MODE 5: RESET PASSWORD */}
+                {authMode === 'reset' && (
+                  <div className="space-y-4">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0284C7] cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Kembali ke Halaman Masuk</span>
+                    </button>
+
+                    <form onSubmit={handleResetPassword} className="space-y-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Email Akun Terdaftar
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="Masukkan email akun Anda"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>{loading ? 'Mengirim Tautan...' : 'Kirim Tautan Atur Ulang Sandi'}</span>
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {/* INLINE FEEDBACK & CONTEXTUAL ACTIONABLE ERRORS */}
+                {errorMsg && (
+                  <div className="mt-4 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 leading-relaxed space-y-2.5">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{errorMsg}</span>
                     </div>
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Setelah mendaftar dan memverifikasi email, Admin Sekolah akan menetapkan role (Admin atau HUMAS) untuk akun Anda.
-                  </p>
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>{loading ? 'Mendaftarkan Akun...' : 'Buat Akun & Kirim Verifikasi'}</span>
-                  </button>
-                </form>
-              </div>
-            )}
 
-            {authMode === 'reset' && (
-              <div className="space-y-4">
-                <button
-                  type="button"
-                  onClick={() => switchMode('login')}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0284C7] cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Kembali ke Halaman Masuk</span>
-                </button>
-
-                <form onSubmit={handleResetPassword} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Email Akun Terdaftar
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Masukkan email akun Anda"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
-                  >
-                    <KeyRound className="w-4 h-4" />
-                    <span>{loading ? 'Mengirim Tautan...' : 'Kirim Tautan Atur Ulang Sandi'}</span>
-                  </button>
-                </form>
-              </div>
-            )}
-
-            {errorMsg && (
-              <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 leading-relaxed space-y-2.5">
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{errorMsg}</span>
-                </div>
-
-                {errorKind === 'unauthorized-domain' && (
-                  <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 space-y-2 text-[11px] text-rose-800 dark:text-rose-200">
-                    <p className="font-semibold">Cara Mengatasi untuk Domain {currentHostname}:</p>
-                    {isGoogleHostedStarterProject ? (
-                      <ol className="list-decimal list-inside space-y-1 leading-relaxed">
-                        <li>
-                          Aplikasi ini masih memakai proyek Firebase bawaan AI Studio sehingga <code className="font-mono">{currentHostname}</code> tidak bisa ditambahkan ke Authorized Domains-nya.
-                        </li>
-                        <li>
-                          Hubungkan proyek Firebase milik Anda sendiri (pasang 7 variabel <code className="font-mono">VITE_FIREBASE_*</code> di Vercel atau berikan Project ID Firebase Anda di AI Studio), lalu tambahkan <code className="font-mono">{currentHostname}</code> di <strong>Authentication → Settings → Authorized domains</strong>.
-                        </li>
-                        <li>
-                          Atau masuk sementara melalui tombol <strong>Pratinjau AI Studio</strong> di bawah.
-                        </li>
-                      </ol>
-                    ) : (
-                      <p className="leading-relaxed">
-                        Tambahkan <code className="font-mono">{currentHostname}</code> ke Firebase Console → <strong>Authentication</strong> → <strong>Settings</strong> → <strong>Authorized domains</strong>, lalu coba masuk lagi.
-                      </p>
+                    {(errorKind === 'unauthorized-domain' ||
+                      errorKind === 'email-disabled' ||
+                      errorKind === 'facebook-disabled') && (
+                      <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 space-y-2 text-[11px] text-rose-800 dark:text-rose-200">
+                        <p className="leading-relaxed">
+                          {isGoogleHostedStarterProject
+                            ? `Aplikasi saat ini memakai proyek Firebase bawaan AI Studio. Untuk mengaktifkan Email/Password, Facebook, atau domain luar (${currentHostname}), hubungkan proyek Firebase milik sendiri via Environment Variables Vercel atau AI Studio.`
+                            : `Buka Firebase Console Anda untuk mengaktifkan provider login ini dan menambahkan "${currentHostname}" ke Authorized domains.`}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {currentHostname && (
+                            <button
+                              type="button"
+                              onClick={copyHostname}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 font-semibold cursor-pointer"
+                            >
+                              {copiedDomain ? (
+                                <Check className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={copyVercelEnvTemplate}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 font-semibold cursor-pointer"
+                          >
+                            {copiedVercelEnv ? (
+                              <Check className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedVercelEnv ? 'Env Vercel Disalin' : 'Salin Env Vercel'}</span>
+                          </button>
+                          <a
+                            href={
+                              !isGoogleHostedStarterProject && activeFirebaseConfig.projectId
+                                ? `https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/providers`
+                                : 'https://console.firebase.google.com/'
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 text-white font-semibold hover:bg-rose-800"
+                          >
+                            <span>Buka Firebase Console</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          {(suggestedPreviewUrl || OFFICIAL_APP_URL) &&
+                            !(suggestedPreviewUrl || OFFICIAL_APP_URL).includes(currentHostname) && (
+                              <a
+                                href={suggestedPreviewUrl || OFFICIAL_APP_URL}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0284C7] text-white font-semibold hover:bg-[#0369A1]"
+                              >
+                                <span>Pratinjau AI Studio</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                        </div>
+                      </div>
                     )}
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {currentHostname && (
+
+                    {errorKind === 'popup-blocked' && typeof window !== 'undefined' && (
+                      <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 flex flex-wrap gap-2">
+                        <a
+                          href={window.location.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
+                        >
+                          <span>Buka Halaman di Tab Baru</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {infoMsg && (
+                  <div className="mt-4 flex items-start gap-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/50 text-xs text-emerald-700 dark:text-emerald-300 leading-relaxed">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{infoMsg}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Quiet Unobtrusive Footer Help Toggle */}
+              {domainAllowed === false && errorKind === 'none' && (
+                <div className="mt-6 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setShowDomainHelp((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400 hover:text-[#0284C7] cursor-pointer"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" />
+                    <span>Kendala login di domain {currentHostname}?</span>
+                  </button>
+                  {showDomainHelp && (
+                    <div className="mt-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 space-y-2">
+                      <p className="leading-relaxed">
+                        {isGoogleHostedStarterProject
+                          ? `Domain "${currentHostname}" memerlukan proyek Firebase milik Anda sendiri (via Environment Variables Vercel) dengan Email/Password, Google, atau Facebook aktif dan "${currentHostname}" terdaftar di Authorized domains.`
+                          : `Pastikan "${currentHostname}" sudah ditambahkan di Firebase Console → Authentication → Settings → Authorized domains.`}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
                           onClick={copyHostname}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 font-semibold hover:bg-rose-100/60 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
                         >
-                          {copiedDomain ? (
-                            <Check className="w-3 h-3 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
+                          {copiedDomain ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                           <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={copyVercelEnvTemplate}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 font-semibold hover:bg-rose-100/60 cursor-pointer"
-                      >
-                        {copiedVercelEnv ? (
-                          <Check className="w-3 h-3 text-emerald-600" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        <span>{copiedVercelEnv ? 'Env Vercel Disalin' : 'Salin Env Vercel'}</span>
-                      </button>
-                      <a
-                        href={
-                          !isGoogleHostedStarterProject && activeFirebaseConfig.projectId
-                            ? `https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`
-                            : 'https://console.firebase.google.com/'
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 text-white font-semibold hover:bg-rose-800"
-                      >
-                        <span>Buka Firebase Console</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                      {(suggestedPreviewUrl || OFFICIAL_APP_URL) &&
-                        !(suggestedPreviewUrl || OFFICIAL_APP_URL).includes(currentHostname) && (
-                          <a
-                            href={suggestedPreviewUrl || OFFICIAL_APP_URL}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0284C7] text-white font-semibold hover:bg-[#0369A1]"
-                          >
-                            <span>Pratinjau AI Studio</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
+                        <button
+                          type="button"
+                          onClick={copyVercelEnvTemplate}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
+                        >
+                          {copiedVercelEnv ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedVercelEnv ? 'Env Vercel Disalin' : 'Salin Env Vercel'}</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                )}
-
-                {errorKind === 'popup-blocked' && typeof window !== 'undefined' && (
-                  <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 flex flex-wrap gap-2">
-                    <a
-                      href={window.location.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
-                    >
-                      <span>Buka Halaman di Tab Baru</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                )}
-
-                {(errorKind === 'email-disabled' || errorKind === 'facebook-disabled') && (
-                  <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={copyVercelEnvTemplate}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 text-[11px] font-semibold hover:bg-rose-100/60 cursor-pointer"
-                    >
-                      {copiedVercelEnv ? (
-                        <Check className="w-3 h-3 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3 h-3" />
-                      )}
-                      <span>{copiedVercelEnv ? 'Env Vercel Disalin' : 'Salin Env Vercel'}</span>
-                    </button>
-                    {activeFirebaseConfig.projectId && (
-                      <a
-                        href={
-                          isGoogleHostedStarterProject
-                            ? 'https://console.firebase.google.com/'
-                            : `https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/providers`
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 text-white text-[11px] font-semibold hover:bg-rose-800"
-                      >
-                        <span>
-                          {isGoogleHostedStarterProject
-                            ? 'Buat / Buka Firebase Console'
-                            : errorKind === 'facebook-disabled'
-                              ? 'Aktifkan Facebook di Firebase Console'
-                              : 'Aktifkan Email/Password di Firebase Console'}
-                        </span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {infoMsg && (
-              <div className="flex items-start gap-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/50 text-xs text-emerald-700 dark:text-emerald-300 leading-relaxed">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{infoMsg}</span>
-              </div>
-            )}
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

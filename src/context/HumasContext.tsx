@@ -81,7 +81,7 @@ interface HumasContextValue {
   myRoleRequest: RoleRequest | null;
   loginWithEmail: (email: string, password: string) => Promise<boolean>;
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
-  loginWithGoogle: () => Promise<boolean>;
+  loginWithGoogle: (loginHint?: string) => Promise<boolean>;
   loginWithFacebook: () => Promise<boolean>;
   resendVerification: () => Promise<void>;
   refreshUserStatus: () => Promise<boolean>;
@@ -638,10 +638,19 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     await updateProfile(cred.user, { displayName: name.trim() });
     await sendEmailVerification(cred.user).catch(() => {});
     setUser(cred.user);
+    setUserRevision((prev) => prev + 1);
     await resolveUserRole(cred.user);
   };
 
-  const loginWithGoogle = async (): Promise<boolean> => {
+  const loginWithGoogle = async (loginHint?: string): Promise<boolean> => {
+    if (loginHint && loginHint.trim()) {
+      googleProvider.setCustomParameters({
+        prompt: 'select_account',
+        login_hint: loginHint.trim(),
+      });
+    } else {
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
+    }
     const cred = await signInWithPopup(auth, googleProvider);
     setUser(cred.user);
     return resolveUserRole(cred.user);
@@ -684,12 +693,22 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       throw new Error('Akun harus login dan terverifikasi email terlebih dahulu.');
     }
     const uid = auth.currentUser.uid;
-    const email = (auth.currentUser.email || '').trim().toLowerCase();
+    const email = (
+      auth.currentUser.email ||
+      auth.currentUser.providerData?.find((p) => Boolean(p?.email))?.email ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const rawName = name.trim().slice(0, 100);
+    const safeName = rawName.length >= 2 ? rawName : 'Staf Sekolah';
+    const rawNote = requestedNote.trim().slice(0, 300);
+    const safeNote = rawNote.length >= 2 ? rawNote : 'Pengajuan akses Staf HUMAS';
     const payload: RoleRequest = {
       uid,
       email,
-      name: name.trim().slice(0, 100),
-      requestedNote: requestedNote.trim().slice(0, 300),
+      name: safeName,
+      requestedNote: safeNote,
       status: 'Menunggu',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
